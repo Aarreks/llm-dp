@@ -1,0 +1,6 @@
+- id: llmdp-scan
+  name: llmdp-scan
+  description: Flag likely secrets in staged lines
+  entry: llmdp-scan --staged
+  language: python
+  pass_filenames: false
