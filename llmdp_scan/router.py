@@ -12,7 +12,8 @@ from functools import lru_cache
 from .stage0 import stage0
 
 NOSTRIL_CUT = 5.5      # skips 96% of smoke-set identifiers; lowest hex secret scores 6.0
-LLM_THRESHOLD = 1.29   # canonical -log10 P per char; 95% recall on the smoke set
+MODEL = "Qwen/Qwen2.5-0.5B"   # as accurate as 1.5B and Coder-1.5B on the smoke set, 2.3x faster
+LLM_THRESHOLD = 1.28   # canonical -log10 P per char; 95% recall on the smoke set
 # Batch 8 is fastest on an 8 GB GPU; larger batches overflow into shared memory.
 
 
@@ -47,8 +48,8 @@ class Router:
                 to_llm.append(k)
         if to_llm:
             if self._scorer is None:
-                from .dp import DEFAULT_MODEL, Scorer
-                self._scorer = Scorer(self.model_id or DEFAULT_MODEL)
+                from .dp import Scorer
+                self._scorer = Scorer(self.model_id or MODEL)
             costs = self._scorer.canonical_many(
                 [(cands[k][0], cands[k][1] + cands[k][2]) for k in to_llm], batch=self.batch)
             for k, c in zip(to_llm, costs):
