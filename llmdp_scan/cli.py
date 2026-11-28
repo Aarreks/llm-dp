@@ -52,7 +52,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("paths", nargs="*", default=["."])
     ap.add_argument("--staged", action="store_true", help="scan only lines added in the git index")
-    ap.add_argument("--threshold", type=float, default=LLM_THRESHOLD, help="flag at LLM cost per char >= this")
+    ap.add_argument("--threshold", type=float, default=LLM_THRESHOLD, help="flag at LLM randomness (cost / max cost) >= this")
     ap.add_argument("--model", default=None)
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
@@ -68,7 +68,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(findings, indent=1))
     else:
         for f in findings:
-            score = f"  {f['score']}/char" if f["score"] is not None else ""
+            score = f"  {f['score']}" if f["score"] is not None else ""
             print(f"{f['path']}:{f['line']}  {f['reason']}{score}")
     return 1 if findings else 0
 

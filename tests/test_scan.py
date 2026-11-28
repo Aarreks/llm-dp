@@ -4,7 +4,7 @@ import math
 import pytest
 
 from llmdp_scan.extract import extract
-from llmdp_scan.router import word_like
+from llmdp_scan.router import max_cost_per_char, word_like
 from llmdp_scan.features import entropy
 from llmdp_scan.stage0 import stage0
 
@@ -29,6 +29,13 @@ def test_extract_quoted_and_env():
 def test_word_like():
     assert word_like("TestScrapeLoopRunReports") and word_like("user_account_order")
     assert not word_like("q8Zt2LmVx91KpR4wTy7N") and not word_like("84629175")
+
+
+def test_max_cost_per_char():
+    assert math.isclose(max_cost_per_char("8dc09762476e"), math.log10(16))
+    assert math.isclose(max_cost_per_char("q8Zt2LmVx91K"), math.log10(62))
+    assert math.isclose(max_cost_per_char("9b249fa1-b264"), math.log10(68))
+    assert math.isclose(max_cost_per_char("84629175"), 1.0)
 
 
 def test_entropy():

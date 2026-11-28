@@ -48,35 +48,16 @@ def main(data, out):
     cands = [(s,) for s in df.candidate]
     rows = list(zip(df.prefix, df.candidate, df.closing))
     cost = {}  # seconds per candidate
+    res = []
 
     df["entropy"], cost["entropy"] = timed(entropy, cands)
     df["gibberish"], cost["gibberish"] = timed(gibberish_scorer(), cands)
     df["nostril"], cost["nostril"] = timed(nostril_scorer(), cands)
 
-    from llmdp_scan.dp import Scorer
-    sc = Scorer()
-    sc.canonical("x = \"", "warmup\"")
-    canon, cost["canonical_per_char"] = timed(lambda p, c, cl: sc.canonical(p, c + cl), rows)
-    df["canonical_per_char"] = canon / df.length
-    _, cost["yes_no"] = timed(lambda p, c, cl: sc.yes_no(yes_no_prompt(p, c, cl)), rows)
-    cost["dp_per_char"] = df.dp_seconds.mean() / 2  # features timed code + neutral DP; the CLI runs one
-
-    s0 = df.candidate.map(lambda s: (stage0(s) or ("", ""))[0]).to_numpy()
-    names = ["entropy", "gibberish", "nostril", "yes_no", "canonical_per_char", "dp_per_char"]
-    res = []
-    for n in names:
-        for staged in (False, True):
-            s = df[n].to_numpy(float)
-            if staged:
-                s = np.where(s0 == "flag", 1e9, np.where(s0 == "skip", -1e9, s))
-            m = metrics(y, s)
-            res.append({"method": ("Stage 0 + " if staged else "") + n, "ms": cost[n] * 1000,
-                        "ROC-AUC": m["ROC-AUC"], "FPR@95R": m["FPR@95R"]})
-
-    # The shipped decision path, timed end to end (Stage 0 + Nostril + LLM on what's left).
+    # The shipped decision path, timed end to end (Stage 0 + Nostril + LLM on what's left),
+    # first and alone on the GPU so the other model doesn't slow it.
     from llmdp_scan.router import Router
-    rt = Router()
-    rt._scorer = sc
+    rt = Router()  # shipped config, including its own (smaller) model
     cands3 = list(zip(df.prefix, df.candidate, df.closing))
     rt.decide(cands3[:32])  # warm up Nostril and CUDA
     for name, b in [("router", 8), ("router (batch 1)", 1)]:
@@ -88,6 +69,29 @@ def main(data, out):
         m = metrics(y, s)
         res.append({"method": name, "ms": ms, "ROC-AUC": m["ROC-AUC"], "FPR@95R": m["FPR@95R"],
                     "to_llm": np.mean([x[1] == "llm" for x in v])})
+    del rt
+    import torch
+    torch.cuda.empty_cache()
+
+    from llmdp_scan.dp import Scorer
+    sc = Scorer()
+    sc.canonical("x = \"", "warmup\"")
+    canon, cost["canonical_per_char"] = timed(lambda p, c, cl: sc.canonical(p, c + cl), rows)
+    df["canonical_per_char"] = canon / df.length
+    _, cost["yes_no"] = timed(lambda p, c, cl: sc.yes_no(yes_no_prompt(p, c, cl)), rows)
+    cost["dp_per_char"] = df.dp_seconds.mean() / 2  # features timed code + neutral DP; the CLI runs one
+
+    s0 = df.candidate.map(lambda s: (stage0(s) or ("", ""))[0]).to_numpy()
+    names = ["entropy", "gibberish", "nostril", "yes_no", "canonical_per_char", "dp_per_char"]
+    for n in names:
+        for staged in (False, True):
+            s = df[n].to_numpy(float)
+            if staged:
+                s = np.where(s0 == "flag", 1e9, np.where(s0 == "skip", -1e9, s))
+            m = metrics(y, s)
+            res.append({"method": ("Stage 0 + " if staged else "") + n, "ms": cost[n] * 1000,
+                        "ROC-AUC": m["ROC-AUC"], "FPR@95R": m["FPR@95R"]})
+
     r = pd.DataFrame(res).sort_values("ms")
     best = np.inf
     r["pareto"] = False

@@ -1,19 +1,23 @@
-"""The scanner's decision path: Stage 0 -> Nostril skips word-like strings -> LLM cost per char.
+"""The scanner's decision path: Stage 0 -> Nostril skips word-like strings -> LLM randomness.
 
 Nostril (character n-gram TF-IDF) is reliable only at its low end: a low score means "made of real
 words" (identifiers, paths, version tags). Its high end can't separate keys from hashes or UUIDs, so
-everything else goes to the LLM. Constants are from the synthetic smoke set (eval/pareto.py).
+everything else goes to the LLM. Its cost per char is divided by the most a char from the string's
+character set could cost (log10 16 for hex, log10 62 for base62, ...), so a random hex key and a random
+base64 key both score ~1.0. Constants are from the synthetic smoke set (eval/pareto.py).
 """
 from __future__ import annotations
 
+import math
 import os
+import re
 from functools import lru_cache
 
 from .stage0 import stage0
 
 NOSTRIL_CUT = 5.5      # skips 96% of smoke-set identifiers; lowest hex secret scores 6.0
 MODEL = "Qwen/Qwen2.5-0.5B"   # as accurate as 1.5B and Coder-1.5B on the smoke set, 2.3x faster
-LLM_THRESHOLD = 1.28   # canonical -log10 P per char; 95% recall on the smoke set
+LLM_THRESHOLD = 0.98   # LLM cost / max possible cost; 95% recall on the smoke set
 # Batch 8 is fastest on an 8 GB GPU; larger batches overflow into shared memory.
 
 
@@ -30,12 +34,20 @@ def word_like(s: str) -> bool:
     return any(c.isalpha() for c in s) and _nostril()(s) < NOSTRIL_CUT
 
 
+def max_cost_per_char(s: str) -> float:
+    """log10 of the alphabet the string draws from: hex, or the union of the char classes it uses."""
+    if re.fullmatch(r"[0-9a-f]+|[0-9A-F]+", s) and not s.isdigit():
+        return math.log10(16)
+    classes = [(r"[a-z]", 26), (r"[A-Z]", 26), (r"\d", 10), (r"[^A-Za-z0-9]", 32)]
+    return math.log10(sum(n for p, n in classes if re.search(p, s)))
+
+
 class Router:
     def __init__(self, model_id: str | None = None, threshold: float = LLM_THRESHOLD, batch: int = 8):
         self.model_id, self.threshold, self.batch, self._scorer = model_id, threshold, batch, None
 
     def decide(self, cands: list[tuple[str, str, str]]) -> list[tuple[bool, str, float | None]]:
-        """cands: (prefix, text, closing). Returns (flagged, reason, LLM cost per char or None) for each."""
+        """cands: (prefix, text, closing). Returns (flagged, reason, LLM randomness or None) for each."""
         out: list = [None] * len(cands)
         to_llm = []
         for k, (_, text, _) in enumerate(cands):
@@ -53,6 +65,6 @@ class Router:
             costs = self._scorer.canonical_many(
                 [(cands[k][0], cands[k][1] + cands[k][2]) for k in to_llm], batch=self.batch)
             for k, c in zip(to_llm, costs):
-                per_char = c / len(cands[k][1])
-                out[k] = (per_char >= self.threshold, "llm", per_char)
+                score = c / len(cands[k][1]) / max_cost_per_char(cands[k][1])
+                out[k] = (score >= self.threshold, "llm", score)
         return out
