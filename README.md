@@ -37,7 +37,7 @@ A secret scanner that asks "how surprised is a code LLM by this string, in this 
 - **The LLM and Nostril are complementary.** The LLM wins on passwords, base62/base64 keys, hashes and UUIDs. Nostril wins on version tags and paths.
 - **H1 holds.** LLM cost beats entropy and both character models. The prompted classifier is near chance, as in llm-password Exp 2B.
 - **H2 (context gain) does not show** (AUC 0.54). The synthetic contexts are templated, so retest on SecretBench.
-- **H3 does not show.** The DP improves over canonical by ~0.05–0.08 log10/char, more on non-secrets than secrets. That fits the tokenizer "gibberish bias" in [2604.17814](https://arxiv.org/abs/2604.17814).
+- **H3 does not show.** The DP improves over canonical by ~0.05–0.08 log10/char, more on non-secrets than secrets. That fits the tokenizer "gibberish bias" in [2604.17814](https://arxiv.org/abs/2604.17814). A cheap middle ground, keeping only the best 2 paths per position, is worse than canonical (34% vs 29% FPR alone, 21% vs 19% in the router) at 30× the cost (0.9 s per candidate).
 - **Remaining errors:** hex secrets vs. hashes. They are the same strings to any intrinsic score; only context can separate them.
 - **Closest prior work:** [Secretron](https://arxiv.org/abs/2608.04523) (ISSTA 2026) is supervised on SecretBench (98.2% F1, 0.18 s per file with CodeBERT). This scanner is zero-shot.
 
