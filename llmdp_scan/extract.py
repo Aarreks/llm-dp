@@ -18,12 +18,6 @@ class Candidate:
     closing: str     # closing quote, or "\n" for unquoted values
 
 
-def mixed(s: str) -> bool:
-    """Cheap prefilter before the model: at least two character classes and no path/URL shape."""
-    classes = sum(bool(re.search(p, s)) for p in (r"[a-z]", r"[A-Z]", r"\d", r"[^\w]"))
-    return classes >= 2 and not re.match(r"^(https?://|/|\./|\.\./)", s)
-
-
 def extract(source: str) -> list[Candidate]:
     lines = source.splitlines(keepends=True)
     out = []

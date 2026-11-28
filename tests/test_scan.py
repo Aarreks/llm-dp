@@ -3,7 +3,8 @@ import math
 
 import pytest
 
-from llmdp_scan.extract import extract, mixed
+from llmdp_scan.extract import extract
+from llmdp_scan.router import word_like
 from llmdp_scan.features import entropy
 from llmdp_scan.stage0 import stage0
 
@@ -18,11 +19,16 @@ def test_stage0():
 
 def test_extract_quoted_and_env():
     src = 'import os\nAPI_KEY = "q8Zt2LmVx91KpR4w"\nPATH = "/usr/local/bin"\n'
-    (c,) = [c for c in extract(src) if mixed(c.text)]
+    c, path = extract(src)
     assert (c.line, c.text, c.closing) == (2, "q8Zt2LmVx91KpR4w", '"')
-    assert c.prefix.endswith('API_KEY = "')
+    assert c.prefix.endswith('API_KEY = "') and path.text == "/usr/local/bin"
     (e,) = extract("DB_HOST=localhost\nDB_PASSWORD=hunter2hunter2\n")
     assert (e.text, e.closing) == ("hunter2hunter2", "\n")
+
+
+def test_word_like():
+    assert word_like("TestScrapeLoopRunReports") and word_like("user_account_order")
+    assert not word_like("q8Zt2LmVx91KpR4wTy7N") and not word_like("84629175")
 
 
 def test_entropy():

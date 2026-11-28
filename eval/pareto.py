@@ -72,6 +72,22 @@ def main(data, out):
             m = metrics(y, s)
             res.append({"method": ("Stage 0 + " if staged else "") + n, "ms": cost[n] * 1000,
                         "ROC-AUC": m["ROC-AUC"], "FPR@95R": m["FPR@95R"]})
+
+    # The shipped decision path, timed end to end (Stage 0 + Nostril + LLM on what's left).
+    from llmdp_scan.router import Router
+    rt = Router()
+    rt._scorer = sc
+    cands3 = list(zip(df.prefix, df.candidate, df.closing))
+    rt.decide(cands3[:32])  # warm up Nostril and CUDA
+    for name, b in [("router", 8), ("router (batch 1)", 1)]:
+        rt.batch = b
+        t = time.perf_counter()
+        v = rt.decide(cands3)
+        ms = (time.perf_counter() - t) / len(cands3) * 1000
+        s = np.array([x[2] if x[1] == "llm" else (1e9 if x[0] else -1e9) for x in v])
+        m = metrics(y, s)
+        res.append({"method": name, "ms": ms, "ROC-AUC": m["ROC-AUC"], "FPR@95R": m["FPR@95R"],
+                    "to_llm": np.mean([x[1] == "llm" for x in v])})
     r = pd.DataFrame(res).sort_values("ms")
     best = np.inf
     r["pareto"] = False
@@ -81,13 +97,15 @@ def main(data, out):
 
     fig, ax = plt.subplots(figsize=(7, 4.5))
     for _, x in r.iterrows():
-        ax.scatter(x.ms, x["FPR@95R"], c="tab:red" if x.pareto else "tab:gray", marker="o" if "Stage" in x.method else "x")
-        ax.annotate(x.method.replace("_per_char", ""), (x.ms, x["FPR@95R"]), fontsize=7, xytext=(4, 2),
+        staged = "Stage" in x.method or "router" in x.method
+        ax.scatter(x.ms, x["FPR@95R"], c="tab:red" if x.pareto else "tab:gray", marker="o" if staged else "x")
+        ax.annotate(x.method.replace("_per_char", ""), (x.ms, x["FPR@95R"]), fontsize=7,
+                    xytext=(4, -9 if "batch 1" in x.method else 2),
                     textcoords="offset points")
     f = r[r.pareto].sort_values("ms")
     ax.plot(f.ms, f["FPR@95R"], c="tab:red", lw=1)
     ax.set(xscale="log", xlabel="ms per candidate (RTX 4060 laptop; char models on CPU)",
-           ylabel="false-positive rate at 95% recall", title=f"{os.path.basename(data)}: accuracy vs cost (red = Pareto)")
+           ylabel="false-positive rate at 95% recall", title=f"{os.path.basename(data)}: accuracy vs cost (red = Pareto; o = with Stage 0)")
     fig.tight_layout()
     fig.savefig(os.path.join(out, "pareto.png"), dpi=150)
     with open(os.path.join(out, "pareto.md"), "w", encoding="utf-8") as fh:

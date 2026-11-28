@@ -8,11 +8,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .extract import extract, mixed
-from .stage0 import stage0
+from .extract import extract
+from .router import LLM_THRESHOLD, Router
 
-# Provisional, set from the synthetic smoke set (results/synthetic). Re-set from SecretBench.
-THRESHOLD = 1.2  # 100% recall, 30% FPR on the smoke set
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build"}
 
 
@@ -54,29 +52,17 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("paths", nargs="*", default=["."])
     ap.add_argument("--staged", action="store_true", help="scan only lines added in the git index")
-    ap.add_argument("--threshold", type=float, default=THRESHOLD, help="flag at DP cost per char >= this")
+    ap.add_argument("--threshold", type=float, default=LLM_THRESHOLD, help="flag at LLM cost per char >= this")
     ap.add_argument("--model", default=None)
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
 
     files = staged_files() if a.staged else tree_files(a.paths)
-    findings, scorer = [], None
-    for path, (text, added) in files.items():
-        for c in extract(text):
-            if added is not None and c.line not in added:
-                continue
-            verdict = stage0(c.text)
-            if (verdict and verdict[0] == "skip") or (not verdict and not mixed(c.text)):
-                continue
-            if verdict:
-                findings.append({"path": path, "line": c.line, "reason": verdict[1], "score": None})
-                continue
-            if scorer is None:
-                from .dp import DEFAULT_MODEL, Scorer
-                scorer = Scorer(a.model or DEFAULT_MODEL)
-            per_char = scorer.cost(c.prefix, c.text + c.closing, closed=True).log10 / len(c.text)
-            if per_char >= a.threshold:
-                findings.append({"path": path, "line": c.line, "reason": "llm_dp", "score": round(per_char, 2)})
+    found = [(path, c) for path, (text, added) in files.items() for c in extract(text)
+             if added is None or c.line in added]
+    verdicts = Router(a.model, a.threshold).decide([(c.prefix, c.text, c.closing) for _, c in found])
+    findings = [{"path": path, "line": c.line, "reason": reason, "score": None if score is None else round(score, 2)}
+                for (path, c), (flagged, reason, score) in zip(found, verdicts) if flagged]
 
     if a.json:
         print(json.dumps(findings, indent=1))

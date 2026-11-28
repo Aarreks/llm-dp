@@ -1,40 +1,45 @@
 # llmdp-scan
 
-A secret scanner that asks "how surprised is a code LLM by this string, in this spot?" instead of computing Shannon entropy. The score is the token-DP cost from [llm-password](https://github.com/Aarreks/llm-password): −log10 P(string + closing quote | preceding code), summed over all tokenizations, per character. The plan and hypotheses are in [SPEC.md](SPEC.md).
+A secret scanner that asks "how surprised is a code LLM by this string, in this spot?" instead of computing Shannon entropy. Score = −log10 P(string + closing quote | preceding code) per character, under Qwen2.5-1.5B. The original plan, which also sums over tokenizations (token DP, from [llm-password](https://github.com/Aarreks/llm-password)), is in [SPEC.md](SPEC.md). The DP turned out not to pay for itself, so the scanner uses the single default tokenization and the DP stays in the eval.
 
 ## Status
 
 | Piece | State |
 | --- | --- |
-| DP scorer, Stage 0 prechecks, candidate extraction | Done, tested |
-| CLI and pre-commit hook | Done, works on staged lines |
-| Eval harness (baselines, repo-disjoint logistic regression, FPR@95% recall, per-category) | Done |
-| Synthetic smoke set (fresh keys, so no memorization) | Done, results in [results/synthetic](results/synthetic/metrics.md) |
-| SecretBench evaluation | Blocked on dataset access (see below) |
-| Latency | Prompt KV cache done; cross-candidate batching and KV trie not started |
+| Scanner: Stage 0 → Nostril → LLM router, CLI, pre-commit hook | Done, tested |
+| Eval: baselines, repo-disjoint splits, FPR at 95% recall, per-category, Pareto plot | Done |
+| Synthetic smoke set (fresh keys, so no memorization) | Done, results below |
+| SecretBench evaluation | Blocked on dataset access (see Next steps) |
+
+## How a candidate is decided ([router.py](llmdp_scan/router.py))
+
+1. **Stage 0** ([stage0.py](llmdp_scan/stage0.py)): known provider formats (`AKIA…`, `ghp_…`, `sk_live_…`) flag; placeholders (`changeme`, `${API_KEY}`, `xxxx…`) skip.
+2. **Nostril** skips word-like strings (identifiers, paths, version tags). Only its low end is trusted, because it scores hashes and UUIDs as random as keys.
+3. **LLM**: prompt = up to 20 lines of code through the opening quote; target = string + closing delimiter. Flag at ≥ 1.29 log10 per char. Candidates are batched 8 at a time.
 
 ## Smoke-set results
 
-540 synthetic candidates (300 freshly generated secrets, 240 non-secrets), Qwen2.5-1.5B, RTX 4060 laptop. Full table: [results/synthetic/metrics.md](results/synthetic/metrics.md).
+540 synthetic candidates (300 secrets, 240 non-secrets), RTX 4060 laptop. Rows marked + have Stage 0 in front. Tables: [metrics.md](results/synthetic/metrics.md), [pareto.md](results/synthetic/pareto.md). Plot: [pareto.png](results/synthetic/pareto.png).
 
-| Score | ROC-AUC | FPR at 95% recall | ms per candidate |
+| Method | ROC-AUC | FPR at 95% recall | ms per candidate |
 | --- | --- | --- | --- |
-| Shannon entropy (TruffleHog-style) | 0.76 | 64% | <0.01 |
-| detect-secrets gibberish filter (2-char Markov) | 0.85 | 43% | <0.01 |
-| Nostril (n-gram TF-IDF) | 0.84 | 35% | 0.01 |
-| Prompted "is this a secret?" (same model) | 0.53 | 88% | 32 |
-| **LLM cost per char, canonical tokenization** | **0.91** | **29%** | **30** |
-| LLM-DP cost per char | 0.91 | 28% | 2300 |
+| + Shannon entropy (TruffleHog-style) | 0.81 | 59% | <0.01 |
+| + detect-secrets gibberish filter (2-char Markov) | 0.88 | 40% | <0.01 |
+| + Nostril (n-gram TF-IDF) | 0.87 | 33% | 0.01 |
+| + Prompted "is this a secret?" (same model) | 0.68 | 71% | 33 |
+| + LLM, canonical tokenization | 0.93 | 28% | 32 |
+| + LLM-DP | 0.94 | 27% | 2300 |
+| **Router (Stage 0 → Nostril → LLM)** | **0.96** | **19%** | **6.3** |
 
-Accuracy vs cost: [results/synthetic/pareto.png](results/synthetic/pareto.png). With Stage 0 in front, the frontier runs entropy → gibberish → Nostril → canonical LLM → DP. The canonical LLM score is the practical point: 6 points lower FPR than Nostril. The DP buys 0.4 more points at 77× the cost.
-
-- **H1 holds here.** LLM cost beats entropy and both character models. It wins on passwords, base62/base64 keys, hashes and UUIDs, and loses to Nostril on version tags and paths (0.80 vs 1.00), so the two are complementary. The prompted classifier is near chance, as in llm-password Exp 2B.
-- **H2 (context gain) does not show.** Its AUC is 0.54. The synthetic contexts are templated, so retest on SecretBench.
-- **H3 does not show.** The DP improves over canonical by ~0.05–0.08 log10/char, slightly more on non-secrets than on secrets. That fits the tokenizer "gibberish bias" in [2604.17814](https://arxiv.org/abs/2604.17814).
+- **The router is the best point on the Pareto frontier.** It sends 64% of candidates to the LLM. On held-out repos (20 random half-splits, cut and threshold tuned on the other half) it keeps 18.0% ± 2.2% FPR at 93.8% recall.
+- **The LLM and Nostril are complementary.** The LLM wins on passwords, base62/base64 keys, hashes and UUIDs. Nostril wins on version tags and paths.
+- **H1 holds.** LLM cost beats entropy and both character models. The prompted classifier is near chance, as in llm-password Exp 2B.
+- **H2 (context gain) does not show** (AUC 0.54). The synthetic contexts are templated, so retest on SecretBench.
+- **H3 does not show.** The DP improves over canonical by ~0.05–0.08 log10/char, more on non-secrets than secrets. That fits the tokenizer "gibberish bias" in [2604.17814](https://arxiv.org/abs/2604.17814).
 - **Remaining errors:** hex secrets vs. hashes. They are the same strings to any intrinsic score; only context can separate them.
-- **Latency:** 2.6 s p50, 30 s p99 per candidate (two DP runs; the p99 is 90-char `sha512-` hashes). Far from pre-commit speed.
+- **Closest prior work:** [Secretron](https://arxiv.org/abs/2608.04523) (ISSTA 2026) is supervised on SecretBench (98.2% F1, 0.18 s per file with CodeBERT). This scanner is zero-shot.
 
-The synthetic set is regenerated by `eval/make_synthetic.py` (seeded), not committed: its fake provider keys trip GitHub push protection. The CLI threshold (1.2/char) comes from this set: 100% recall, 30% FPR.
+The synthetic set is regenerated by `eval/make_synthetic.py` (seeded), not committed: its fake provider keys trip GitHub push protection.
 
 ## Quickstart
 
@@ -57,28 +62,22 @@ Evaluate on any CSV with columns `id, repo, category, label, candidate, prefix, 
 
 ```sh
 python eval/make_synthetic.py data/synthetic.csv
-python eval/run_eval.py data/synthetic.csv results/synthetic [--limit N] [--cap 2.5] [--model M]
-python eval/pareto.py data/synthetic.csv results/synthetic     # adds char-model baselines, timing, frontier plot
+python eval/run_eval.py data/synthetic.csv results/synthetic   # DP + baselines -> features.csv, metrics.md
+python eval/pareto.py data/synthetic.csv results/synthetic     # char-model baselines, router, timing, plot
 ```
-
-## How a candidate is decided
-
-1. **Stage 0** ([stage0.py](llmdp_scan/stage0.py)): known provider formats (`AKIA…`, `ghp_…`, `sk_live_…`) flag; placeholders (`changeme`, `${API_KEY}`, `xxxx…`) skip.
-2. **LLM-DP** ([dp.py](llmdp_scan/dp.py)): prompt = up to 20 lines of code through the opening quote; target = string + closing delimiter. Tokens that run past the closing quote (`",`) count toward the final step, so the string is forced to end there.
-3. Flag if cost per char ≥ `THRESHOLD` in [cli.py](llmdp_scan/cli.py).
 
 ## Layout
 
 ```
-llmdp_scan/   dp.py (scorer)  stage0.py  extract.py  features.py (entropy, context gain)  cli.py
+llmdp_scan/   router.py (decision path)  dp.py (LLM scoring, DP)  stage0.py  extract.py  features.py  cli.py
 eval/         make_synthetic.py  secretbench.py (export -> eval CSV)  run_eval.py  pareto.py
-results/      one folder per eval run: features.csv + metrics.md
+results/      one folder per eval run
 SPEC.md       research scan, hypotheses, milestones
 ```
 
 ## Next steps
 
-1. Get SecretBench access (email the authors listed in its [README](https://github.com/setu1421/SecretBench) and sign their data agreement), convert with `eval/secretbench.py`, run `run_eval.py`, and reset `THRESHOLD` from it.
-2. Latency: batch DP states across candidates (a forward costs ~30 ms at batch 1 or 32), then the per-state KV trie. The CLI already runs one DP per candidate, not two.
-3. Make the canonical score the CLI default (one forward per candidate), and try adding Nostril as a feature.
-4. Ablations from the spec: capped (`--cap 2.5`), model size, Qwen2.5-Coder.
+1. Get SecretBench access: email the authors listed in its [README](https://github.com/setu1421/SecretBench) and sign their data agreement. Then convert with `eval/secretbench.py`, run both eval scripts, and re-set `NOSTRIL_CUT` and `LLM_THRESHOLD` in [router.py](llmdp_scan/router.py).
+2. Compare against Secretron's reported numbers and its less-common-language split, where zero-shot should help most.
+3. Replace Nostril (LGPL) with a small character n-gram model of our own if licensing matters.
+4. Ablations from the spec: model size, Qwen2.5-Coder, context length.

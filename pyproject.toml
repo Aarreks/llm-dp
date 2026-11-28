@@ -3,10 +3,10 @@ name = "llmdp-scan"
 version = "0.1.0"
 description = "Secret scanner that scores strings by LLM token-DP cost instead of Shannon entropy"
 requires-python = ">=3.10"
-dependencies = ["torch", "transformers>=4.56,<6", "accelerate"]
+dependencies = ["torch", "transformers>=4.56,<6", "accelerate", "nostril-detector"]
 
 [project.optional-dependencies]
-eval = ["pandas", "scikit-learn", "tabulate", "pytest", "matplotlib", "detect-secrets[gibberish]", "nostril-detector"]
+eval = ["pandas", "scikit-learn", "tabulate", "pytest", "matplotlib", "detect-secrets[gibberish]"]
 
 [project.scripts]
 llmdp-scan = "llmdp_scan.cli:main"

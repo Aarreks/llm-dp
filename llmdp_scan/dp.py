@@ -175,6 +175,30 @@ class Scorer:
         return -float(lp[torch.arange(len(t), device=self.device), ids[0, len(p):]].sum()) / LN10
 
     @torch.no_grad()
+    def canonical_many(self, items: list[tuple[str, str]], batch: int = 16) -> list[float]:
+        """canonical() for many (prompt, target) pairs, batched; lm_head runs only on target positions."""
+        seqs = [(self.encode(p) or [self.tok.eos_token_id or 0], self.encode(t)) for p, t in items]
+        order = sorted(range(len(seqs)), key=lambda k: len(seqs[k][0]) + len(seqs[k][1]))
+        out = [0.0] * len(seqs)
+        pad = self.tok.pad_token_id or 0
+        for b in range(0, len(order), batch):
+            idx = order[b: b + batch]
+            rows = [seqs[k][0] + seqs[k][1] for k in idx]
+            width = max(map(len, rows))
+            ids = torch.tensor([r + [pad] * (width - len(r)) for r in rows], device=self.device)
+            mask = torch.tensor([[1] * len(r) + [0] * (width - len(r)) for r in rows], device=self.device)
+            h = self.model.model(input_ids=ids, attention_mask=mask).last_hidden_state
+            # position j predicts token j+1, so target tokens [len(p), len(p)+len(t)) come from [len(p)-1, ...)
+            ri, pos = zip(*[(i, len(seqs[k][0]) - 1 + j) for i, k in enumerate(idx) for j in range(len(seqs[k][1]))])
+            ri, pos = torch.tensor(ri, device=self.device), torch.tensor(pos, device=self.device)
+            lp = torch.log_softmax(self.model.lm_head(h[ri, pos]).float(), -1)
+            tok_lp = lp[torch.arange(len(pos), device=self.device), ids[ri, pos + 1]]
+            sums = torch.zeros(len(idx), device=self.device).index_add_(0, ri, tok_lp).tolist()
+            for i, k in enumerate(idx):
+                out[k] = -sums[i] / LN10
+        return out
+
+    @torch.no_grad()
     def yes_no(self, prompt: str) -> float:
         """log P(" Yes") - log P(" No") for the next token. Used by the prompted-classifier baseline."""
         _, _, lp = self._prompt(prompt)
