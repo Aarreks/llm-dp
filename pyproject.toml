@@ -6,7 +6,7 @@ requires-python = ">=3.10"
 dependencies = ["torch", "transformers>=4.56,<6", "accelerate"]
 
 [project.optional-dependencies]
-eval = ["pandas", "scikit-learn", "tabulate", "pytest"]
+eval = ["pandas", "scikit-learn", "tabulate", "pytest", "matplotlib", "detect-secrets[gibberish]", "nostril-detector"]
 
 [project.scripts]
 llmdp-scan = "llmdp_scan.cli:main"
