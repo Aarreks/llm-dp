@@ -15,7 +15,7 @@ A secret scanner that asks "how surprised is a code LLM by this string, in this 
 
 1. **Stage 0** ([stage0.py](llmdp_scan/stage0.py)): known provider formats (`AKIA…`, `ghp_…`, `sk_live_…`) flag; placeholders (`changeme`, `${API_KEY}`, `xxxx…`) skip.
 2. **Nostril** skips word-like strings (identifiers, paths, version tags). Only its low end is trusted, because it scores hashes and UUIDs as random as keys.
-3. **LLM** (Qwen2.5-0.5B): prompt = up to 20 lines of code through the opening quote; target = string + closing delimiter. Divide cost per char by log10 of the string's alphabet (16 for hex, 62 for base62, ...) and flag at ≥ 0.98. Candidates are batched 8 at a time.
+3. **LLM** (Qwen2.5-0.5B): prompt = up to 20 lines of code through the opening quote; target = string + closing delimiter. Divide cost per char by log10 of the string's alphabet (16 for hex, 62 for base62, ...) and flag at ≥ 0.98. Candidates are batched 32 at a time.
 
 ## Smoke-set results
 
@@ -31,7 +31,7 @@ A secret scanner that asks "how surprised is a code LLM by this string, in this 
 | + LLM-DP | 0.94 | 27% | 2300 |
 | Router: Stage 0 → Nostril → LLM (Qwen2.5-1.5B) | 0.96 | 19% | 6.3 |
 | Router with Qwen2.5-0.5B | 0.96 | 17% | 2.7 |
-| **Router with Qwen2.5-0.5B, character-set normalized (default)** | **0.96** | **9%** | **2.6** |
+| **Router with Qwen2.5-0.5B, character-set normalized (default)** | **0.96** | **9%** | **2.2** |
 
 - **The router is the best point on the Pareto frontier.** It sends 64% of candidates to the LLM. On held-out repos (20 random half-splits, cut and threshold tuned on the other half) the default keeps 9.8% ± 1.9% FPR at 94.0% recall.
 - **Character-set normalization** fixed the main error. Random hex keys max out at log10 16 ≈ 1.2 per char, below base64 hashes (~1.7), so a raw threshold low enough to catch hex let every `sha512-` integrity hash through. This assumes secrets are uniformly random over their charset, which the synthetic set guarantees by construction.
@@ -84,4 +84,5 @@ SPEC.md       research scan, hypotheses, milestones
 1. Get SecretBench access: email the authors listed in its [README](https://github.com/setu1421/SecretBench) and sign their data agreement. Then convert with `eval/secretbench.py`, run both eval scripts, and re-set `NOSTRIL_CUT` and `LLM_THRESHOLD` in [router.py](llmdp_scan/router.py).
 2. Compare against Secretron's reported numbers and its less-common-language split, where zero-shot should help most.
 3. Replace Nostril (LGPL) with a small character n-gram model of our own if licensing matters.
-4. Ablations from the spec: context length; model size again on SecretBench.
+4. Speed. Stage 0, Nostril and tokenizing add up to <0.1 ms; the rest is the model. On these short prompts (median 44 tokens) each forward has ~28 ms of fixed overhead from eager PyTorch, so batching is what helps. On real files, 20 lines of context is ~200–500 tokens and compute takes over (a batch of 8 × 512 tokens is ~300 ms). Next levers: share one prefix KV cache across candidates in the same file, cut context to a few lines if SecretBench shows it doesn't hurt, then a compiled runtime (llama.cpp/ONNX) for the overhead.
+5. Ablations from the spec: context length; model size again on SecretBench.

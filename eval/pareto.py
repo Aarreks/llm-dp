@@ -60,7 +60,7 @@ def main(data, out):
     rt = Router()  # shipped config, including its own (smaller) model
     cands3 = list(zip(df.prefix, df.candidate, df.closing))
     rt.decide(cands3[:32])  # warm up Nostril and CUDA
-    for name, b in [("router", 8), ("router (batch 1)", 1)]:
+    for name, b in [("router", 32), ("router (batch 1)", 1)]:
         rt.batch = b
         t = time.perf_counter()
         v = rt.decide(cands3)

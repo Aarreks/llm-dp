@@ -191,12 +191,18 @@ class Scorer:
             # position j predicts token j+1, so target tokens [len(p), len(p)+len(t)) come from [len(p)-1, ...)
             ri, pos = zip(*[(i, len(seqs[k][0]) - 1 + j) for i, k in enumerate(idx) for j in range(len(seqs[k][1]))])
             ri, pos = torch.tensor(ri, device=self.device), torch.tensor(pos, device=self.device)
-            lp = torch.log_softmax(self.model.lm_head(h[ri, pos]).float(), -1)
-            tok_lp = lp[torch.arange(len(pos), device=self.device), ids[ri, pos + 1]]
+            # log p(target) = logit[target] - logsumexp(logits), chunked: a full fp32 log_softmax over
+            # the 152k vocab was 28% of GPU time and grew with batch size.
+            tok_lp = torch.cat([self._target_logprobs(h[ri[j:j + 64], pos[j:j + 64]], ids[ri[j:j + 64], pos[j:j + 64] + 1])
+                                for j in range(0, len(pos), 64)])
             sums = torch.zeros(len(idx), device=self.device).index_add_(0, ri, tok_lp).tolist()
             for i, k in enumerate(idx):
                 out[k] = -sums[i] / LN10
         return out
+
+    def _target_logprobs(self, h: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
+        logits = self.model.lm_head(h).float()
+        return logits.gather(1, targets[:, None]).squeeze(1) - torch.logsumexp(logits, -1)
 
     @torch.no_grad()
     def yes_no(self, prompt: str) -> float:

@@ -18,7 +18,7 @@ from .stage0 import stage0
 NOSTRIL_CUT = 5.5      # skips 96% of smoke-set identifiers; lowest hex secret scores 6.0
 MODEL = "Qwen/Qwen2.5-0.5B"   # as accurate as 1.5B and Coder-1.5B on the smoke set, 2.3x faster
 LLM_THRESHOLD = 0.98   # LLM cost / max possible cost; 95% recall on the smoke set
-# Batch 8 is fastest on an 8 GB GPU; larger batches overflow into shared memory.
+# Batch 32: fastest on an RTX 4060 laptop (larger gives nothing; per-forward overhead dominates).
 
 
 @lru_cache(maxsize=1)
@@ -43,7 +43,7 @@ def max_cost_per_char(s: str) -> float:
 
 
 class Router:
-    def __init__(self, model_id: str | None = None, threshold: float = LLM_THRESHOLD, batch: int = 8):
+    def __init__(self, model_id: str | None = None, threshold: float = LLM_THRESHOLD, batch: int = 32):
         self.model_id, self.threshold, self.batch, self._scorer = model_id, threshold, batch, None
 
     def decide(self, cands: list[tuple[str, str, str]]) -> list[tuple[bool, str, float | None]]:
