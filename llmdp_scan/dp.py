@@ -46,7 +46,7 @@ _no_power_throttling()
 class Cost:
     log10: float          # -log10 P(target | prompt); inf if no path reached the end
     states: int           # DP states expanded
-    pruned: int           # paths dropped by the beam
+    pruned: int           # paths dropped by the beam or by the per-state top-k limit
     seconds: float
 
 
@@ -158,6 +158,7 @@ class Scorer:
                         done.append(lp + v)
                 if len(exact):
                     top_v, top_i = torch.topk(lps[:, ex_ids], min(self.top_k, len(exact)), dim=1)
+                    pruned += max(0, len(exact) - self.top_k) * len(chunk)
                     for (toks, lp), vs, ks in zip(chunk, top_v.tolist(), top_i.tolist()):
                         for v, k in zip(vs, ks):
                             tid, step = exact[k]
@@ -199,6 +200,34 @@ class Scorer:
             for i, k in enumerate(idx):
                 out[k] = -sums[i] / LN10
         return out
+
+    @torch.no_grad()
+    def continuations(self, prompt: str, conts: list[list[int]]) -> tuple[list[float], float]:
+        """ln P(each token sequence | prompt) with one prompt forward shared through the KV cache,
+        plus the entropy (nats) of the next-token distribution right after the prompt."""
+        cache, plen, first = self._prompt(prompt)
+        entropy = -float((first.exp() * first).sum())
+        out = [float(first[c[0]]) for c in conts]
+        multi = [k for k, c in enumerate(conts) if len(c) > 1]
+        if multi:
+            feed = [conts[k][:-1] for k in multi]
+            width = max(map(len, feed))
+            pad = self.tok.pad_token_id or 0
+            ids = torch.tensor([f + [pad] * (width - len(f)) for f in feed], device=self.device)
+            mask = torch.cat([torch.ones(len(feed), plen, dtype=torch.long, device=self.device),
+                              torch.tensor([[1] * len(f) + [0] * (width - len(f)) for f in feed], device=self.device)], 1)
+            c = copy.deepcopy(cache)
+            c.batch_repeat_interleave(len(feed))
+            h = self.model.model(input_ids=ids, attention_mask=mask, past_key_values=c, use_cache=True).last_hidden_state
+            ri, pos = zip(*[(i, j) for i, f in enumerate(feed) for j in range(len(f))])
+            tgt = torch.tensor([conts[multi[i]][j + 1] for i, j in zip(ri, pos)], device=self.device)
+            ri, pos = torch.tensor(ri, device=self.device), torch.tensor(pos, device=self.device)
+            lp = torch.cat([self._target_logprobs(h[ri[j:j + 64], pos[j:j + 64]], tgt[j:j + 64])
+                            for j in range(0, len(pos), 64)])
+            sums = torch.zeros(len(feed), device=self.device).index_add_(0, ri, lp).tolist()
+            for i, k in enumerate(multi):
+                out[k] += sums[i]
+        return out, entropy
 
     def _target_logprobs(self, h: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
         logits = self.model.lm_head(h).float()

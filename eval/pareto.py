@@ -1,7 +1,7 @@
 """Accuracy vs cost for every scorer on an already-featurized eval run, with the Pareto frontier marked.
 
-Adds the cheap character-model baselines we must beat: detect-secrets' gibberish filter (2-char Markov
-chain) and Nostril (n-gram TF-IDF). Times each method per candidate on this machine.
+Adds the cheap baselines from eval/scorers.py (gibberish filter, Nostril, token efficiency, Gitleaks'
+generic rule). Times each method per candidate on this machine.
     python eval/pareto.py data/synthetic.csv results/synthetic
 """
 import os
@@ -17,23 +17,9 @@ import pandas as pd  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from eval.run_eval import metrics  # noqa: E402
-from llmdp_scan.features import entropy, yes_no_prompt  # noqa: E402
+from eval.scorers import SCORERS  # noqa: E402
+from llmdp_scan.features import yes_no_prompt  # noqa: E402
 from llmdp_scan.stage0 import stage0  # noqa: E402
-
-
-def gibberish_scorer():
-    import detect_secrets.filters.gibberish as g
-    from gibberish_detector.detector import Detector
-    g.initialize()
-    d = Detector(model=g.get_model(), threshold=3.7)
-    return lambda s: d.calculate_probability_of_being_gibberish(s.lower())
-
-
-def nostril_scorer():
-    from nostril_detector import nonsense_detector as nd
-    score = nd._tfidf_score_function(nd.dataset_from_pickle(os.path.join(os.path.dirname(nd.__file__), "ngram_data.pklz")),
-                                     len_threshold=25, len_penalty_exp=0.9233, repetition_penalty_exp=0.9674)
-    return lambda s: score(nd.sanitize_string(s))
 
 
 def timed(fn, items):
@@ -45,23 +31,22 @@ def timed(fn, items):
 def main(data, out):
     df = pd.read_csv(data, keep_default_na=False).merge(pd.read_csv(os.path.join(out, "features.csv")), on="id")
     y = df.label.astype(int).to_numpy()
-    cands = [(s,) for s in df.candidate]
     rows = list(zip(df.prefix, df.candidate, df.closing))
     cost = {}  # seconds per candidate
     res = []
 
-    df["entropy"], cost["entropy"] = timed(entropy, cands)
-    df["gibberish"], cost["gibberish"] = timed(gibberish_scorer(), cands)
-    df["nostril"], cost["nostril"] = timed(nostril_scorer(), cands)
+    for name, fn in SCORERS.items():
+        fn(*rows[0])
+        df[name], cost[name] = timed(fn, rows)
 
-    # The shipped decision path, timed end to end (Stage 0 + Nostril + LLM on what's left),
+    # The shipped decision path (Stage 0 + LLM) and the same with the Nostril word filter, timed end to end,
     # first and alone on the GPU so the other model doesn't slow it.
     from llmdp_scan.router import Router
     rt = Router()  # shipped config, including its own (smaller) model
     cands3 = list(zip(df.prefix, df.candidate, df.closing))
     rt.decide(cands3[:32])  # warm up Nostril and CUDA
-    for name, b in [("router", 32), ("router (batch 1)", 1)]:
-        rt.batch = b
+    for name, wf in [("router (default)", False), ("router + word filter", True)]:
+        rt.word_filter = wf
         t = time.perf_counter()
         v = rt.decide(cands3)
         ms = (time.perf_counter() - t) / len(cands3) * 1000
@@ -82,7 +67,7 @@ def main(data, out):
     cost["dp_per_char"] = df.dp_seconds.mean() / 2  # features timed code + neutral DP; the CLI runs one
 
     s0 = df.candidate.map(lambda s: (stage0(s) or ("", ""))[0]).to_numpy()
-    names = ["entropy", "gibberish", "nostril", "yes_no", "canonical_per_char", "dp_per_char"]
+    names = list(SCORERS) + ["yes_no", "canonical_per_char", "dp_per_char"]
     for n in names:
         for staged in (False, True):
             s = df[n].to_numpy(float)
@@ -104,7 +89,7 @@ def main(data, out):
         staged = "Stage" in x.method or "router" in x.method
         ax.scatter(x.ms, x["FPR@95R"], c="tab:red" if x.pareto else "tab:gray", marker="o" if staged else "x")
         ax.annotate(x.method.replace("_per_char", ""), (x.ms, x["FPR@95R"]), fontsize=7,
-                    xytext=(4, -9 if "batch 1" in x.method else 2),
+                    xytext=(4, 2),
                     textcoords="offset points")
     f = r[r.pareto].sort_values("ms")
     ax.plot(f.ms, f["FPR@95R"], c="tab:red", lw=1)

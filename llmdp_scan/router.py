@@ -1,23 +1,26 @@
-"""The scanner's decision path: Stage 0 -> Nostril skips word-like strings -> LLM randomness.
+"""The scanner's decision path: Stage 0, then the LLM's cost of the value given the code before it.
 
-Nostril (character n-gram TF-IDF) is reliable only at its low end: a low score means "made of real
-words" (identifiers, paths, version tags). Its high end can't separate keys from hashes or UUIDs, so
-everything else goes to the LLM. Its cost per char is divided by the most a char from the string's
-character set could cost (log10 16 for hex, log10 62 for base62, ...), so a random hex key and a random
-base64 key both score ~1.0. Constants are from the synthetic smoke set (eval/pareto.py).
+Score = -log10 P(value + closing delimiter | preceding code) per char, divided by the most a uniformly
+random char of the value's alphabet could cost. ~1.0 means "as unpredictable as random"; values the
+context predicts (dummy passwords, names echoed from the key, strings repeated from above) score near 0.
+
+The Nostril word filter is off by default. It skips word-like strings before the LLM, which is faster and
+more precise on identifiers, but it also skips human-chosen passwords: on CredData with true passwords
+restored to word-like form it drops their recall to 3-18% (results/creddata_rehumanized).
 """
 from __future__ import annotations
 
 import math
 import os
-import re
 from functools import lru_cache
 
 from .stage0 import stage0
 
-NOSTRIL_CUT = 5.5      # skips 96% of smoke-set identifiers; lowest hex secret scores 6.0
-MODEL = "Qwen/Qwen2.5-0.5B"   # as accurate as 1.5B and Coder-1.5B on the smoke set, 2.3x faster
-LLM_THRESHOLD = 0.98   # LLM cost / max possible cost; 95% recall on the smoke set
+NOSTRIL_CUT = 5.5      # word filter: skips 96% of synthetic identifiers; lowest hex secret scores 6.0
+MODEL = "Qwen/Qwen2.5-0.5B"   # as accurate as 1.5B and Coder-1.5B on the synthetic set, 2.3x faster
+# F1-optimal on CredData with human-shaped passwords restored (eval/rehumanize.py). Tuning on CredData
+# as published gives 0.82, which demands randomness and misses about half of human-chosen passwords.
+LLM_THRESHOLD = 0.65
 # Batch 32: fastest on an RTX 4060 laptop (larger gives nothing; per-forward overhead dominates).
 
 
@@ -34,27 +37,39 @@ def word_like(s: str) -> bool:
     return any(c.isalpha() for c in s) and _nostril()(s) < NOSTRIL_CUT
 
 
+HEX_LOWER, HEX_UPPER = set("abcdef"), set("ABCDEF")
+
+
 def max_cost_per_char(s: str) -> float:
-    """log10 of the alphabet the string draws from: hex, or the union of the char classes it uses."""
-    if re.fullmatch(r"[0-9a-f]+|[0-9A-F]+", s) and not s.isdigit():
-        return math.log10(16)
-    classes = [(r"[a-z]", 26), (r"[A-Z]", 26), (r"\d", 10), (r"[^A-Za-z0-9]", 32)]
-    return math.log10(sum(n for p, n in classes if re.search(p, s)))
+    """log10 of the alphabet the string draws from: the most a uniformly random char of that kind can cost.
+    Letters count as 6 when they are all hex digits next to numbers (keys, hashes, UUIDs), else 26 per case.
+    Symbols count once each: in `xxxx-xxxx` or `a.b.c` they are structure, not randomness."""
+    lower, upper = {c for c in s if c.islower()}, {c for c in s if c.isupper()}
+    digits = any(c.isdigit() for c in s)
+    symbols = {c for c in s if not c.isalnum()}
+    hexish = digits and lower <= HEX_LOWER and upper <= HEX_UPPER
+    n = (10 if digits else 0) + len(symbols)
+    for case in (lower, upper):
+        if case:
+            n += 6 if hexish else 26
+    return math.log10(max(n, 2))
 
 
 class Router:
-    def __init__(self, model_id: str | None = None, threshold: float = LLM_THRESHOLD, batch: int = 32):
-        self.model_id, self.threshold, self.batch, self._scorer = model_id, threshold, batch, None
+    def __init__(self, model_id: str | None = None, threshold: float = LLM_THRESHOLD, batch: int = 32,
+                 word_filter: bool = False):
+        self.model_id, self.threshold, self.batch, self.word_filter = model_id, threshold, batch, word_filter
+        self._scorer = None
 
     def decide(self, cands: list[tuple[str, str, str]]) -> list[tuple[bool, str, float | None]]:
-        """cands: (prefix, text, closing). Returns (flagged, reason, LLM randomness or None) for each."""
+        """cands: (prefix, text, closing). Returns (flagged, reason, LLM score or None) for each."""
         out: list = [None] * len(cands)
         to_llm = []
         for k, (_, text, _) in enumerate(cands):
             v = stage0(text)
             if v:
                 out[k] = (v[0] == "flag", v[1], None)
-            elif word_like(text):
+            elif self.word_filter and word_like(text):
                 out[k] = (False, "word_like", None)
             else:
                 to_llm.append(k)

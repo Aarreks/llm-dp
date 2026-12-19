@@ -52,7 +52,9 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("paths", nargs="*", default=["."])
     ap.add_argument("--staged", action="store_true", help="scan only lines added in the git index")
-    ap.add_argument("--threshold", type=float, default=LLM_THRESHOLD, help="flag at LLM randomness (cost / max cost) >= this")
+    ap.add_argument("--threshold", type=float, default=LLM_THRESHOLD, help="flag at LLM score (cost / max cost) >= this")
+    ap.add_argument("--word-filter", action="store_true",
+                    help="skip word-like strings before the LLM: faster, but misses human-chosen passwords")
     ap.add_argument("--model", default=None)
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
@@ -60,7 +62,14 @@ def main(argv: list[str] | None = None) -> int:
     files = staged_files() if a.staged else tree_files(a.paths)
     found = [(path, c) for path, (text, added) in files.items() for c in extract(text)
              if added is None or c.line in added]
-    verdicts = Router(a.model, a.threshold).decide([(c.prefix, c.text, c.closing) for _, c in found])
+    # A value repeated in a file is cheap to predict the second time, so its first occurrence decides for all.
+    first: dict[tuple[str, str], int] = {}
+    for k, (path, c) in enumerate(found):
+        first.setdefault((path, c.text), k)
+    uniq = sorted(first.values())
+    decided = dict(zip(uniq, Router(a.model, a.threshold, word_filter=a.word_filter).decide(
+        [(found[k][1].prefix, found[k][1].text, found[k][1].closing) for k in uniq])))
+    verdicts = [decided[first[(path, c.text)]] for path, c in found]
     findings = [{"path": path, "line": c.line, "reason": reason, "score": None if score is None else round(score, 2)}
                 for (path, c), (flagged, reason, score) in zip(found, verdicts) if flagged]
 

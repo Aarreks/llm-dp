@@ -1,55 +1,64 @@
 # llmdp-scan
 
-A secret scanner that asks "how surprised is a code LLM by this string, in this spot?" instead of computing Shannon entropy. Score = −log10 P(string + closing quote | preceding code) per character under Qwen2.5-0.5B, divided by the most a character from that string's character set could cost (randomness relative to the maximum). The original plan, which also sums over tokenizations (token DP, from [llm-password](https://github.com/Aarreks/llm-password)), is in [SPEC.md](SPEC.md). The DP turned out not to pay for itself, so the scanner uses the single default tokenization and the DP stays in the eval.
+A zero-shot secret scanner. It asks a small code LLM (Qwen2.5-0.5B) one question about each candidate string: **did the code before it predict it?** Dummy values, names echoed from the key, and strings repeated from above are predicted. Credentials are not, whether they are random keys or human-chosen passwords.
 
-## Status
+Score = −log10 P(value + closing quote | preceding 20 lines) per character, divided by the most a random character of the value's alphabet could cost. About 1.0 means "as unpredictable as random".
 
-| Piece | State |
-| --- | --- |
-| Scanner: Stage 0 → Nostril → LLM router, CLI, pre-commit hook | Done, tested |
-| Eval: baselines, repo-disjoint splits, FPR at 95% recall, per-category, Pareto plot | Done |
-| Synthetic smoke set (fresh keys, so no memorization) | Done, results below |
-| SecretBench evaluation | Blocked on dataset access (see Next steps) |
+![CredData findings](results/creddata/findings.png)
+
+## Findings on real code (CredData)
+
+[Samsung CredData](https://github.com/Samsung/CredData): 9,000 labeled candidates sampled from 309 repos, 50% true. Mean over 10 splits with train and test repos disjoint; thresholds tuned on train. Full tables: [results/creddata/compare.md](results/creddata/compare.md).
+
+| Method | Precision | Recall | F1 | FPR at 95% recall | ms per candidate |
+| --- | --- | --- | --- | --- | --- |
+| Gitleaks `generic-api-key` rule | 0.97 | 0.45 | 0.60 | n/a | 0.2 |
+| Shannon entropy | 0.57 | 0.94 | 0.71 | 81% | <0.01 |
+| [Token efficiency](https://lookingatcomputer.substack.com/p/rare-not-random) (Gitleaks author, 2026) | 0.72 | 0.91 | 0.79 | 53% | <0.01 |
+| Token efficiency + word filter | 0.72 | 0.89 | 0.79 | 83% | 0.04 |
+| LLM, no context | 0.80 | 0.95 | 0.87 | 32% | <8 |
+| LLM, the value's own line | 0.85 | 0.95 | 0.90 | 18% | 8 |
+| LLM, 20 lines of context | 0.90 | 0.97 | 0.93 | 10% | 20 |
+| **llmdp-scan as shipped** (Stage 0 + LLM, fixed threshold) | **0.88** | **0.99** | **0.93** | **10%** | **20** |
+| Logistic regression on LLM scores + cheap features | 0.96 | 0.97 | 0.97 | 4% | 20 |
+
+1. **The LLM beats token efficiency, and context is why.** Each step of context cuts false positives: 32% → 18% → 10% at 95% recall, against 53% for token efficiency. The gap (F1 0.93 vs 0.79) is several times the split-to-split spread (±0.02 to ±0.05).
+
+2. **CredData scrambles true passwords, and that flatters every randomness scorer.** CredData replaces each true credential character by character with a random one of the same class (lowercase → lowercase, digit → digit). The shape survives, and it shows the originals were not random: **69% of true passwords have human shapes** like `Aaaaa9999!` (1% would if they were random strings). They are published as gibberish such as `Jksxj5763!`, which is exactly what token efficiency and entropy reward.
+
+3. **Restore those passwords and the randomness scorers miss almost all of them.** [eval/rehumanize.py](eval/rehumanize.py) rewrites the human-shaped true credentials (18% of all true credentials) as word-like strings with the same shape. Two variants bound the unknown originals: common English words (`hospital123`) and cliché passwords (`admin`, `princess123`). Thresholds stay as tuned on the published data.
+
+   | Recall on human-shaped true passwords | As published | Common words | Cliché passwords |
+   | --- | --- | --- | --- |
+   | Token efficiency | 78% | 3% | 3% |
+   | Token efficiency + word filter | 75% | 0% | 1% |
+   | LLM + Nostril word filter (this repo's old default) | 90% | 3% | 11% |
+   | Logistic regression trained on published CredData | 97% | 3% | 3% |
+   | **llmdp-scan as shipped** | **99%** | **85%** | **65%** |
+
+   Overall F1 for the shipped scanner goes 0.93 → 0.92 → 0.90; token efficiency goes 0.79 → 0.73 → 0.73. An arbitrary word in a password slot is still a surprise to the model; `password` or `changeme` there is not. Anything tuned or trained on CredData as published learns to demand randomness.
+
+4. **What did not work.**
+   - **Token DP** (summing over tokenizations, the original idea in [SPEC.md](SPEC.md)): no gain over the default tokenization at 77× the cost. A top-2 version is worse than both.
+   - **Word filters** (Nostril): better precision on the published data, but they throw out human-chosen passwords before the LLM sees them. Now off by default (`--word-filter`).
+   - **Value-blind slot typing** ([slot.py](llmdp_scan/slot.py)): scores whether a secret belongs at a position from how likely the model finds placeholders like `YOUR_API_KEY` there, without seeing the value. It works on hand-written cases, but is at chance on CredData (PR-AUC 0.53), because CredData's candidates all sit in credential-looking slots and its non-secrets are dummy values in those slots.
+   - **Prompting the same model** "is this a secret?": near chance (synthetic set).
+
+**Caveats.**
+- True credentials in CredData are scrambled, so recall on published data is recall on random strings. The restored-password numbers are a stress test built here, not a measurement of real passwords.
+- 39% of non-secret values already appear in their own 20 lines of context; true credentials never do, because each occurrence is scrambled separately. Without those rows the LLM still leads (AUC 0.92 vs 0.87). In the scanner, the first occurrence of a value in a file decides for its repeats.
+- Evaluated on a 9,000-candidate random sample of the 26,949 the converter keeps. 4 of 337 repos fail to check out on Windows.
 
 ## How a candidate is decided ([router.py](llmdp_scan/router.py))
 
 1. **Stage 0** ([stage0.py](llmdp_scan/stage0.py)): known provider formats (`AKIA…`, `ghp_…`, `sk_live_…`) flag; placeholders (`changeme`, `${API_KEY}`, `xxxx…`) skip.
-2. **Nostril** skips word-like strings (identifiers, paths, version tags). Only its low end is trusted, because it scores hashes and UUIDs as random as keys.
-3. **LLM** (Qwen2.5-0.5B): prompt = up to 20 lines of code through the opening quote; target = string + closing delimiter. Divide cost per char by log10 of the string's alphabet (16 for hex, 62 for base62, ...) and flag at ≥ 0.98. Candidates are batched 32 at a time.
-
-## Smoke-set results
-
-540 synthetic candidates (300 secrets, 240 non-secrets), RTX 4060 laptop, Qwen2.5-1.5B unless noted. Rows marked + have Stage 0 in front. Tables: [metrics.md](results/synthetic/metrics.md), [pareto.md](results/synthetic/pareto.md). Plot: [pareto.png](results/synthetic/pareto.png).
-
-| Method | ROC-AUC | FPR at 95% recall | ms per candidate |
-| --- | --- | --- | --- |
-| + Shannon entropy (TruffleHog-style) | 0.81 | 59% | <0.01 |
-| + detect-secrets gibberish filter (2-char Markov) | 0.88 | 40% | <0.01 |
-| + Nostril (n-gram TF-IDF) | 0.87 | 33% | 0.01 |
-| + Prompted "is this a secret?" (same model) | 0.68 | 71% | 33 |
-| + LLM, canonical tokenization | 0.93 | 28% | 32 |
-| + LLM-DP | 0.94 | 27% | 2300 |
-| Router: Stage 0 → Nostril → LLM (Qwen2.5-1.5B) | 0.96 | 19% | 6.3 |
-| Router with Qwen2.5-0.5B | 0.96 | 17% | 2.7 |
-| **Router with Qwen2.5-0.5B, character-set normalized (default)** | **0.96** | **9%** | **2.2** |
-
-- **The router is the best point on the Pareto frontier.** It sends 64% of candidates to the LLM. On held-out repos (20 random half-splits, cut and threshold tuned on the other half) the default keeps 9.8% ± 1.9% FPR at 94.0% recall.
-- **Character-set normalization** fixed the main error. Random hex keys max out at log10 16 ≈ 1.2 per char, below base64 hashes (~1.7), so a raw threshold low enough to catch hex let every `sha512-` integrity hash through. This assumes secrets are uniformly random over their charset, which the synthetic set guarantees by construction.
-- **Model size:** Qwen2.5-0.5B and Qwen2.5-Coder-1.5B both reach 17% (5 fewer false positives out of 240, within noise). 0.5B is 2.3× faster, so it's the default.
-- **The LLM and Nostril are complementary.** The LLM wins on passwords, base62/base64 keys, hashes and UUIDs. Nostril wins on version tags and paths.
-- **H1 holds.** LLM cost beats entropy and both character models. The prompted classifier is near chance, as in llm-password Exp 2B.
-- **H2 (context gain) does not show** (AUC 0.54). The synthetic contexts are templated, so retest on SecretBench.
-- **H3 does not show.** The DP improves over canonical by ~0.05–0.08 log10/char, more on non-secrets than secrets. That fits the tokenizer "gibberish bias" in [2604.17814](https://arxiv.org/abs/2604.17814). A cheap middle ground, keeping only the best 2 paths per position, is worse than canonical (34% vs 29% FPR alone, 21% vs 19% in the router) at 30× the cost (0.9 s per candidate).
-- **Remaining errors:** 21 of 22 false positives are hex git SHAs, the same kind of string as hex secrets; only context (`actions/checkout@`) can separate them.
-- **Closest prior work:** [Secretron](https://arxiv.org/abs/2608.04523) (ISSTA 2026) is supervised on SecretBench (98.2% F1, 0.18 s per file with CodeBERT). This scanner is zero-shot.
-
-The synthetic set is regenerated by `eval/make_synthetic.py` (seeded), not committed: its fake provider keys trip GitHub push protection.
+2. **LLM**: prompt = up to 20 lines of code through the opening quote; target = value + closing delimiter. Flag at score ≥ 0.65.
 
 ## Quickstart
 
 ```sh
-pip install -e ".[eval]"        # needs torch; a GPU helps. Model: Qwen/Qwen2.5-0.5B (downloads ~1 GB)
-llmdp-scan path/to/repo         # prints path:line reason; exit 1 if anything is flagged
+pip install -e ".[eval]"        # needs torch; a GPU helps. Downloads Qwen/Qwen2.5-0.5B (~1 GB)
+llmdp-scan path/to/repo         # prints path:line reason score; exit 1 if anything is flagged
 llmdp-scan --staged             # only lines added in the git index
 pytest tests                    # fast, no model download
 ```
@@ -62,27 +71,51 @@ Pre-commit (`.pre-commit-config.yaml` in the target repo):
   hooks: [{id: llmdp-scan}]
 ```
 
-Evaluate on any CSV with columns `id, repo, category, label, candidate, prefix, closing`:
+## Reproduce
 
 ```sh
+# CredData: clone https://github.com/Samsung/CredData, run its download_data.py, then:
+python eval/creddata.py path/to/CredData data/creddata.csv
+python eval/compare.py data/creddata.csv results/creddata --limit 9000          # ~25 min on an RTX 4060
+python eval/rehumanize.py data/creddata.csv results/creddata results/creddata_rehumanized common
+python eval/compare.py results/creddata_rehumanized/data.csv results/creddata_rehumanized \
+    --tune-on results/creddata data/creddata.csv                                # same for `cliche`
+python eval/figure.py results
+
+# Synthetic smoke set (fresh fake keys, so nothing can be memorized)
 python eval/make_synthetic.py data/synthetic.csv
-python eval/run_eval.py data/synthetic.csv results/synthetic   # DP + baselines -> features.csv, metrics.md
-python eval/pareto.py data/synthetic.csv results/synthetic     # char-model baselines, router, timing, plot
+python eval/run_eval.py data/synthetic.csv results/synthetic                    # token DP + baselines, ~45 min
+python eval/pareto.py data/synthetic.csv results/synthetic
 ```
 
 ## Layout
 
 ```
-llmdp_scan/   router.py (decision path)  dp.py (LLM scoring, DP)  stage0.py  extract.py  features.py  cli.py
-eval/         make_synthetic.py  secretbench.py (export -> eval CSV)  run_eval.py  pareto.py
-results/      one folder per eval run
-SPEC.md       research scan, hypotheses, milestones
+llmdp_scan/   router.py (decision path)  dp.py (LLM scoring, token DP)  stage0.py  extract.py  slot.py  cli.py
+eval/         creddata.py  compare.py  rehumanize.py  figure.py  scorers.py (baselines)
+              make_synthetic.py  run_eval.py  pareto.py  secretbench.py (untested converter)
+results/      creddata*/ (real code)  synthetic/ (smoke set)
+SPEC.md       the original plan and hypotheses
 ```
+
+## Synthetic smoke set
+
+540 generated candidates, used to build the pipeline. [pareto.md](results/synthetic/pareto.md), [pareto.png](results/synthetic/pareto.png).
+
+| Method | FPR at 95% recall | ms per candidate |
+| --- | --- | --- |
+| Shannon entropy | 59% | <0.01 |
+| Nostril | 33% | 0.03 |
+| LLM, default tokenization (Qwen2.5-1.5B) | 28% | 32 |
+| LLM token DP | 27% | 2300 |
+| llmdp-scan as shipped | 14% | 3 |
+| llmdp-scan `--word-filter` | 8% | 3 |
+
+Its secrets are random by construction and its contexts are templated, which is why the word filter looked better here and context looked useless. CredData reversed both.
 
 ## Next steps
 
-1. Get SecretBench access: email the authors listed in its [README](https://github.com/setu1421/SecretBench) and sign their data agreement. Then convert with `eval/secretbench.py`, run both eval scripts, and re-set `NOSTRIL_CUT` and `LLM_THRESHOLD` in [router.py](llmdp_scan/router.py).
-2. Compare against Secretron's reported numbers and its less-common-language split, where zero-shot should help most.
-3. Replace Nostril (LGPL) with a small character n-gram model of our own if licensing matters.
-4. Speed. Stage 0, Nostril and tokenizing add up to <0.1 ms; the rest is the model. On these short prompts (median 44 tokens) each forward has ~28 ms of fixed overhead from eager PyTorch, so batching is what helps. On real files, 20 lines of context is ~200–500 tokens and compute takes over (a batch of 8 × 512 tokens is ~300 ms). Next levers: share one prefix KV cache across candidates in the same file, cut context to a few lines if SecretBench shows it doesn't hurt, then a compiled runtime (llama.cpp/ONNX) for the overhead.
-5. Ablations from the spec: context length; model size again on SecretBench.
+1. **Unscrambled secrets.** SecretBench has real values (access requested Nov 27, 2026). It settles the restored-password numbers and allows the memorization check: do leaked keys cost less than fresh ones?
+2. **Speed.** 20 ms per candidate is 20 lines of context. Candidates in one file share most of it, so compute the prefix once and reuse its KV cache.
+3. **Slot typing where it should matter**: candidates outside keyword-selected lines, and random IDs versus keys. CredData cannot test either.
+4. **Closest prior work**: [token efficiency](https://lookingatcomputer.substack.com/p/rare-not-random) (tokenizer only, no context), [Secretron](https://arxiv.org/abs/2608.04523) (supervised on SecretBench, 98% F1), detect-secrets' gibberish filter and Nostril (character models).

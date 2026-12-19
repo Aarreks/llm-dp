@@ -34,7 +34,8 @@ def test_word_like():
 def test_max_cost_per_char():
     assert math.isclose(max_cost_per_char("8dc09762476e"), math.log10(16))
     assert math.isclose(max_cost_per_char("q8Zt2LmVx91K"), math.log10(62))
-    assert math.isclose(max_cost_per_char("9b249fa1-b264"), math.log10(68))
+    assert math.isclose(max_cost_per_char("9b249fa1-b264"), math.log10(17))   # hex + one separator
+    assert math.isclose(max_cost_per_char("plastics"), math.log10(26))
     assert math.isclose(max_cost_per_char("84629175"), 1.0)
 
 
@@ -66,3 +67,16 @@ def test_dp_matches_canonical_upper_bound():
     assert math.isfinite(dp)
     assert dp <= s.canonical(prompt, target) + 1e-3
     assert s.cost(prompt, target, closed=True).log10 <= dp + 1e-3  # overshoot only adds mass
+
+
+def test_slot_score_and_rehumanize():
+    import random
+
+    from eval.rehumanize import is_human_shaped, mask, rehumanize
+    from llmdp_scan.slot import OTHER, SECRET, slot_score
+
+    assert slot_score([-1.0] * len(SECRET) + [-9.0] * len(OTHER)) > 0   # secret placeholders likelier
+    assert slot_score([-9.0] * len(SECRET) + [-1.0] * len(OTHER)) < 0
+    assert is_human_shaped("Jksxj5763!") and not is_human_shaped("q8Zt2LmVx91KpR4w")
+    words = {n: (["a" * n], [1.0]) for n in range(2, 11)}
+    assert mask(rehumanize("Jksxj5763!", random.Random(0), words)) == mask("Jksxj5763!")
