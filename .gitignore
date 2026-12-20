@@ -4,4 +4,4 @@ __pycache__/
 .pytest_cache/
 data/
 results/creddata*/scores*.csv
-results/creddata*/data.csv
+results/creddata_slot/

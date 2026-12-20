@@ -1,10 +1,11 @@
 """Main comparison on a labeled candidate CSV (e.g. CredData): every scorer, repo-disjoint splits.
 
-    python eval/compare.py data/creddata.csv results/creddata [--seeds 10] [--limit N] [--tune-on DIR DATA]
+    python eval/compare.py data/creddata.csv results/creddata [--seeds 10] [--limit N] [--slot]
+                           [--same-rows-as DIR] [--tune-on DIR DATA]
 
-Each split puts half the repos in train and half in test. Thresholds, cuts and logistic regressions are
-fit on train only. --tune-on fits them on another scored copy of the same rows (e.g. the published,
-obfuscated CredData) and tests on this one. Writes <out>/scores.csv (resumable cache), <out>/compare.md.
+Each split puts half the repos in train and half in test. Thresholds and logistic regressions are fit on
+train only. --tune-on fits them on another scored copy of the same rows (e.g. CredData as published) and
+tests on this one. Writes <out>/scores.csv (cache), <out>/compare.md, <out>/compare_splits.csv.
 """
 import argparse
 import os
@@ -14,14 +15,13 @@ import time
 import numpy as np
 import pandas as pd
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import average_precision_score
+from sklearn.metrics import average_precision_score, roc_auc_score
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from eval.scorers import SCORERS  # noqa: E402
-from eval.rehumanize import is_human_shaped  # noqa: E402
-from llmdp_scan.router import LLM_THRESHOLD, MODEL, max_cost_per_char, word_like  # noqa: E402
+from eval.scorers import SCORERS, is_human_shaped, word_like  # noqa: E402
+from llmdp_scan.router import MODEL, THRESHOLD, combine, max_cost_per_char  # noqa: E402
 from llmdp_scan.stage0 import stage0  # noqa: E402
 
 MAX_LEN = 300           # longer values (blobs, single-line keys) are dropped and counted
@@ -40,7 +40,7 @@ def context_costs(sc, rows):
     return none, line, (time.perf_counter() - t0) / max(1, len(rows)) * 1000
 
 
-def score_all(df, path):
+def score_all(df, path, slot=False):
     if os.path.exists(path):
         cached = pd.read_csv(path)
         if set(df.id) <= set(cached.id):
@@ -67,6 +67,16 @@ def score_all(df, path):
     t = time.perf_counter()
     sc.canonical_many(sub, batch=8)
     ms["llm"] = (time.perf_counter() - t) / len(sub) * 1000   # value score alone, batched
+    if not slot:
+        t, costs = time.perf_counter(), []
+        for i in range(0, len(items), 1000):
+            costs += sc.canonical_many(items[i:i + 1000], batch=8)
+            print(f"llm {len(costs)}/{len(items)} ({time.perf_counter() - t:.0f}s)", flush=True)
+        out["llm_cost"] = costs
+        out["llm_cost_none"], out["llm_cost_line"], ms["llm_line"] = context_costs(sc, rows)
+        out.to_csv(path, index=False)
+        pd.DataFrame([ms]).to_csv(path.replace(".csv", "_ms.csv"), index=False)
+        return df.merge(out, on="id"), ms
     # One pass per candidate: prefix forward once, then the value and the slot placeholders off its KV cache.
     sl = SlotScorer(sc)
     part = path.replace(".csv", "_llm_partial.csv")
@@ -101,41 +111,34 @@ SLOT_KW = r"(?i)(key|secret|token|pass|pwd|auth|cred|api|private|bearer)"
 NOT_SLOT_KW = r"(?i)(hash|sha\d*|md5|checksum|digest|integrity|commit|uuid|guid|\bid\b|_id\b|nonce|salt|version)"
 GITLEAKS = "Gitleaks generic-api-key"
 TOKEFF = "token efficiency + word filter"
+LLM_NONE = "LLM guesses, no context"
+LLM_LINE = "LLM guesses, own line as context"
+LLM_FULL = "LLM guesses, 20 lines of context"
+PER_CHAR = "LLM randomness, 20 lines (cost per char / random)"
+SHIPPED = "llmdp-scan as shipped (Stage 0 + guesses AND randomness, fixed thresholds)"
 KW_LR = "logreg: name keywords + token eff + entropy (no LLM)"
-LLM_NONE = "LLM cost/char, no context"
-LLM_LINE = "LLM cost/char, own line as context"
-LLM_FULL = "LLM cost/char, 20 lines of context"
-LLM_S0 = "Stage 0 + LLM cost/char, 20 lines"
-SHIPPED = f"llmdp-scan as shipped (same, fixed threshold {LLM_THRESHOLD})"
-ROUTER = "same + Nostril word filter (old router)"
-ROUTER_SLOT = "same + word filter only where slot <= 0"
-GUESS = "LLM total surprisal, 20 lines"
+VAL_LR = "logreg: same + LLM scores"
 SLOT = "slot only (value-blind LLM)"
-VAL_LR = "logreg: keywords + token eff + LLM value scores"
-ALL_LR = "logreg: everything incl. slot"
+ALL_LR = "logreg: same + LLM scores + slot"
 
 
 def fixed_methods(d):
-    """Train-independent scores. Higher = more secret-like."""
+    """Train-independent scores. Higher = more secret-like. LLM guesses = total -log10 P(value | context)."""
     n = d.candidate.str.len()
-    norm = n * d.candidate.map(max_cost_per_char)
-    llm = (d.llm_cost / norm).to_numpy()
-    s0, wl, slot = d.s0.to_numpy(), d.word_like.to_numpy(), d.slot.to_numpy()
-    staged = lambda s: np.where(s0 == "flag", BIG, np.where(s0 == "skip", -BIG, s))
+    s0, wl = d.s0.to_numpy(), d.word_like.to_numpy()
+    total = d.llm_cost.to_numpy()
     return {
         GITLEAKS: d.gitleaks_generic.to_numpy(),
         "Shannon entropy": d.entropy.to_numpy(),
         "token efficiency (cl100k)": d.token_eff_cl100k.to_numpy(),
         TOKEFF: np.where(wl, -BIG, d.token_eff_cl100k),
-        LLM_NONE: (d.llm_cost_none / norm).to_numpy(),
-        LLM_LINE: (d.llm_cost_line / norm).to_numpy(),
-        LLM_FULL: llm,
-        LLM_S0: staged(llm),
-        SHIPPED: staged(llm),
-        ROUTER: staged(np.where(wl, -BIG, llm)),
-        ROUTER_SLOT: staged(np.where(wl & (slot <= 0), -BIG, llm)),
-        GUESS: d.llm_cost.to_numpy(),
-        SLOT: slot,
+        "number of tokens (cl100k)": (n * d.token_eff_cl100k).to_numpy(),
+        LLM_NONE: d.llm_cost_none.to_numpy(),
+        LLM_LINE: d.llm_cost_line.to_numpy(),
+        LLM_FULL: total,
+        PER_CHAR: (d.llm_cost / (n * d.candidate.map(max_cost_per_char))).to_numpy(),
+        SHIPPED: np.where(s0 == "flag", BIG, np.where(s0 == "skip", -BIG, [combine(g, t) for g, t in zip(total, d.candidate)])),
+        **({SLOT: d.slot.to_numpy()} if "slot" in d else {}),
     }
 
 
@@ -149,8 +152,11 @@ def features(d):
         "not_slot_kw": line.str.contains(NOT_SLOT_KW).astype(float)})
     llm_raw = d.llm_cost / n
     val = kw.assign(llm_raw=llm_raw, llm_norm=llm_raw / d.candidate.map(max_cost_per_char), llm_total=d.llm_cost)
-    everything = val.assign(slot=d.slot, slot_secret=d.slot_secret, slot_other=d.slot_other, slot_entropy=d.slot_entropy)
-    return {KW_LR: kw.to_numpy(), VAL_LR: val.to_numpy(), ALL_LR: everything.to_numpy()}
+    out = {KW_LR: kw.to_numpy(), VAL_LR: val.to_numpy()}
+    if "slot" in d:
+        out[ALL_LR] = val.assign(slot=d.slot, slot_secret=d.slot_secret, slot_other=d.slot_other,
+                                 slot_entropy=d.slot_entropy).to_numpy()
+    return out
 
 
 def tune(y, s, native=None):
@@ -165,12 +171,24 @@ def evaluate(y, s, t, t95):
     p = s >= t
     tp, fp = (y & p).sum(), (~y & p).sum()
     rec, fpr = tp / max(1, y.sum()), fp / max(1, (~y).sum())
+    clipped = np.clip(s, -BIG, BIG)
     return {"precision": tp / max(1, p.sum()), "recall": rec, "F1": 2 * tp / max(1, y.sum() + p.sum()),
             "precision@6%": rec * BASE_RATE / max(1e-12, rec * BASE_RATE + fpr * (1 - BASE_RATE)),
-            "PR-AUC": average_precision_score(y, np.clip(s, -BIG, BIG)), "FPR@95R": (s[~y] >= t95).mean()}
+            "ROC-AUC": roc_auc_score(y, clipped), "PR-AUC": average_precision_score(y, clipped),
+            "FPR@95R": (s[~y] >= t95).mean()}
 
 
-def load(data, out, limit=None, ids=None):
+def bootstrap_gap(d, y, a, b, n=300):
+    """ROC-AUC(a) - ROC-AUC(b) on all rows, resampling whole repos: median and 95% interval."""
+    groups = [g.to_numpy() for _, g in pd.Series(np.arange(len(d))).groupby(d.repo.to_numpy())]
+    rng, gaps = np.random.default_rng(0), []
+    for _ in range(n):
+        idx = np.concatenate([groups[k] for k in rng.integers(0, len(groups), len(groups))])
+        gaps.append(roc_auc_score(y[idx], np.clip(a[idx], -BIG, BIG)) - roc_auc_score(y[idx], np.clip(b[idx], -BIG, BIG)))
+    return np.quantile(gaps, [0.5, 0.025, 0.975])
+
+
+def load(data, out, limit=None, ids=None, slot=False):
     df = pd.read_csv(data, keep_default_na=False)
     n0 = len(df)
     df = df[df.candidate.str.len().between(1, MAX_LEN)]
@@ -179,7 +197,7 @@ def load(data, out, limit=None, ids=None):
         df = df[df.id.isin(ids)]
     if limit:
         df = df.sample(n=min(limit, len(df)), random_state=0)
-    d, ms = score_all(df, os.path.join(out, "scores.csv"))
+    d, ms = score_all(df, os.path.join(out, "scores.csv"), slot)
     d["s0"] = d.s0.fillna("")
     return d.sort_values("id").reset_index(drop=True), ms, too_long
 
@@ -191,24 +209,26 @@ def main():
     ap.add_argument("--seeds", type=int, default=10)
     ap.add_argument("--limit", type=int)
     ap.add_argument("--tune-on", nargs=2, metavar=("DIR", "DATA"))
+    ap.add_argument("--same-rows-as", metavar="DIR", help="use the rows already scored in DIR")
+    ap.add_argument("--slot", action="store_true", help="also run value-blind slot typing (7x slower)")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
-    d, ms, dropped = load(a.data, a.out, a.limit)
+    ids = set(pd.read_csv(os.path.join(a.same_rows_as, "scores.csv"), usecols=["id"]).id) if a.same_rows_as else None
+    d, ms, dropped = load(a.data, a.out, a.limit, ids, a.slot)
     dt = load(a.tune_on[1], a.tune_on[0], ids=set(d.id))[0] if a.tune_on else d   # rows used for fitting
     assert (d.id == dt.id).all()
     y = d.label.astype(int).to_numpy().astype(bool)
     M, Mt, X, Xt = fixed_methods(d), fixed_methods(dt), features(d), features(dt)
-    to_llm = ((d.s0 == "") & ~d.word_like).mean()
     cheap = ms["token_eff_cl100k"] + ms["stage0+nostril"]
     slot_ms = ms.get("llm+slot", float("nan"))
     cost = {GITLEAKS: ms["gitleaks_generic"], "Shannon entropy": ms["entropy"],
-            "token efficiency (cl100k)": ms["token_eff_cl100k"], TOKEFF: cheap, KW_LR: cheap,
-            LLM_NONE: ms["llm_line"], LLM_LINE: ms["llm_line"], LLM_FULL: ms["llm"], LLM_S0: ms["llm"], SHIPPED: ms["llm"],
-            ROUTER: ms["stage0+nostril"] + to_llm * ms["llm"], ROUTER_SLOT: slot_ms, GUESS: ms["llm"],
-            SLOT: slot_ms, VAL_LR: cheap + ms["llm"], ALL_LR: cheap + slot_ms}
+            "token efficiency (cl100k)": ms["token_eff_cl100k"], TOKEFF: cheap,
+            "number of tokens (cl100k)": ms["token_eff_cl100k"], LLM_NONE: ms["llm_line"], LLM_LINE: ms["llm_line"],
+            LLM_FULL: ms["llm"], SHIPPED: ms["llm"], PER_CHAR: ms["llm"], KW_LR: cheap, VAL_LR: cheap + ms["llm"],
+            SLOT: slot_ms, ALL_LR: cheap + slot_ms}
     names = list(M) + list(X)
-    human = d.candidate.map(is_human_shaped).to_numpy() & y   # same rows before and after rehumanizing
-    native = {GITLEAKS: 3.5, SHIPPED: LLM_THRESHOLD}
+    human = d.candidate.map(is_human_shaped).to_numpy() & y   # the class mask survives CredData's scrambling
+    native = {GITLEAKS: 3.5, SHIPPED: THRESHOLD}
     cats = d.category.str.split(":").str[0].to_numpy()
     repos = d.repo.unique()
     res, flags0, te0 = [], {}, None
@@ -224,9 +244,8 @@ def main():
                 st, s = Mt[k], M[k]
             t, t95 = tune(y[tr], st[tr], native=native.get(k))
             row = {"method": k, "seed": seed, **evaluate(y[te], s[te], t, t95)}
-            for cat in ("Password", "Key", "UUID"):
-                pos = te & y & (cats == cat)
-                row[f"recall {cat}"] = (s[pos] >= t).mean()
+            for cat in ("Password", "Key"):
+                row[f"recall {cat}"] = (s[te & y & (cats == cat)] >= t).mean()
             row["recall, human-shaped passwords"] = (s[te & human] >= t).mean()
             res.append(row)
             if seed == 0:
@@ -234,14 +253,14 @@ def main():
     r = pd.DataFrame(res)
     cols = [c for c in r.columns if c not in ("method", "seed")]
     agg = r.groupby("method", sort=False)[cols].agg(["mean", "std"])
-    main_cols = ["precision", "recall", "F1", "precision@6%", "PR-AUC", "FPR@95R"]
     fmt = lambda k, c: f"{agg.loc[k, (c, 'mean')]:.3f} ± {agg.loc[k, (c, 'std')]:.3f}"
+    main_cols = ["precision", "recall", "F1", "ROC-AUC", "PR-AUC", "FPR@95R", "precision@6%"]
     table = pd.DataFrame({c: [fmt(k, c) for k in names] for c in main_cols}, index=names)
     table["ms/cand"] = [f"{cost[k]:.3f}" for k in names]
-    extra = pd.DataFrame({c: [fmt(k, c) for k in names] for c in cols if c.startswith("recall ") or c.startswith("recall,")},
-                         index=names)
+    extra = pd.DataFrame({c: [fmt(k, c) for k in names] for c in cols if c.startswith("recall")}, index=names)
+    gap = bootstrap_gap(d, y, M[SHIPPED], M[TOKEFF])
 
-    show = [GITLEAKS, TOKEFF, LLM_NONE, LLM_LINE, SHIPPED, ROUTER, VAL_LR]
+    show = [GITLEAKS, TOKEFF, LLM_NONE, LLM_FULL, SHIPPED, VAL_LR]
     pc = []
     for cat in pd.Series(cats[te0]).value_counts().index[:10]:
         for lab in (1, 0):
@@ -251,14 +270,14 @@ def main():
                            "n": int(mask.sum()), **{k: f"{flags0[k][mask].mean():.2f}" for k in show}})
     stem = "compare_tuned_on_published" if a.tune_on else "compare"
     with open(os.path.join(a.out, stem + ".md"), "w", encoding="utf-8") as f:
-        f.write(f"# {os.path.basename(a.data)}: {len(d)} candidates ({y.mean():.1%} secrets), "
-                f"{d.repo.nunique()} repos (random sample; {dropped} of the full set dropped for length > {MAX_LEN})\n\n")
-        f.write(f"Mean ± std over {a.seeds} repo-disjoint 50/50 splits. Thresholds and regressions are fit on the "
-                f"train half{' of ' + a.tune_on[0] if a.tune_on else ''} for F1 (Gitleaks and the shipped scanner use "
-                f"their fixed thresholds). Human-shaped = true credentials whose class mask looks like Word, Word123 or "
-                f"word-word ({human.sum()} of {y.sum()}). "
-                f"precision@6% reweights to a 6% positive rate. LLM: {MODEL}; the router sends {to_llm:.0%} of "
-                f"candidates to it and its ms is estimated from parts.\n\n")
+        f.write(f"# {os.path.basename(a.data)}: {len(d)} candidates ({y.mean():.1%} secrets), {d.repo.nunique()} repos\n\n")
+        f.write(f"Mean ± std over {a.seeds} splits with train and test repos disjoint. Thresholds and regressions are fit "
+                f"on the train half{' of ' + a.tune_on[0] if a.tune_on else ''} for F1; Gitleaks and the shipped scanner use "
+                f"their fixed thresholds. LLM guesses = -log10 P(value | context) under {MODEL}. precision@6% reweights to "
+                f"a 6% positive rate. Human-shaped = true credentials whose class mask looks like Word, Word123 or "
+                f"word-word ({human.sum()} of {y.sum()}). {dropped} values longer than {MAX_LEN} chars were dropped.\n\n")
+        f.write(f"ROC-AUC gap, shipped scanner minus {TOKEFF}, all rows, repos resampled: "
+                f"{gap[0]:+.3f} (95% interval {gap[1]:+.3f} to {gap[2]:+.3f}).\n\n")
         f.write(table.to_markdown() + "\n\n## Recall by slice\n\n" + extra.to_markdown())
         f.write("\n\n## Per category (split 0, test half)\n\n" + pd.DataFrame(pc).to_markdown(index=False) + "\n")
     r.to_csv(os.path.join(a.out, stem + "_splits.csv"), index=False)

@@ -22,9 +22,37 @@ def gibberish(p, s, c):
     return _gibberish().calculate_probability_of_being_gibberish(s.lower())
 
 
+NOSTRIL_CUT = 5.5   # below this Nostril calls a string word-like
+
+
+@lru_cache(maxsize=1)
+def _nostril():
+    from nostril_detector import nonsense_detector as nd
+    data = nd.dataset_from_pickle(os.path.join(os.path.dirname(nd.__file__), "ngram_data.pklz"))
+    score = nd._tfidf_score_function(data, len_threshold=25, len_penalty_exp=0.9233, repetition_penalty_exp=0.9674)
+    return lambda s: score(nd.sanitize_string(s))
+
+
 def nostril(p, s, c):
-    from llmdp_scan.router import _nostril
     return _nostril()(s)
+
+
+def word_like(s: str) -> bool:
+    """The "word filter": Nostril says real words. Strings with no letters never count as word-like."""
+    return any(c.isalpha() for c in s) and _nostril()(s) < NOSTRIL_CUT
+
+
+HUMAN = re.compile(r"^(A?a{3,}|A{4,})(9{1,4})?(\.{1,2})?(9{1,4})?$"            # Word, Word123, Word2024!
+                   r"|^(a{3,}|A?a{2,})(\.(a{3,}|A?a{2,}|9{1,4})){1,3}$")          # word-word, word.word.99
+
+
+def mask(s: str) -> str:
+    return "".join("a" if c.islower() else "A" if c.isupper() else "9" if c.isdigit() else "." for c in s)
+
+
+def is_human_shaped(s: str) -> bool:
+    """Class mask looks human-chosen. CredData's scrambling keeps the mask, so this works on either version."""
+    return bool(HUMAN.match(mask(s)))
 
 
 @lru_cache(maxsize=2)

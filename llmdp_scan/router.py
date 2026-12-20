@@ -1,76 +1,58 @@
-"""The scanner's decision path: Stage 0, then the LLM's cost of the value given the code before it.
+"""The scanner's decision path: Stage 0, then how hard the value is for the LLM to guess.
 
-Score = -log10 P(value + closing delimiter | preceding code) per char, divided by the most a uniformly
-random char of the value's alphabet could cost. ~1.0 means "as unpredictable as random"; values the
-context predicts (dummy passwords, names echoed from the key, strings repeated from above) score near 0.
+guesses    = -log10 P(value + closing delimiter | preceding code): how many tries a code model needs to
+             write this exact value at this spot.
+randomness = that cost per char, as a fraction of what a uniformly random string of the same alphabet costs.
 
-The Nostril word filter is off by default. It skips word-like strings before the LLM, which is faster and
-more precise on identifiers, but it also skips human-chosen passwords: on CredData with true passwords
-restored to word-like form it drops their recall to 3-18% (results/creddata_rehumanized).
+A value is flagged when it needs at least 10^THRESHOLD guesses AND is at least MIN_RANDOMNESS random.
+Guesses alone flag long ordinary identifiers; randomness alone ranks short strings badly. Dummy passwords,
+names echoed from the key, well-known defaults and anything copied from the lines above fail both.
+
+Callers must score a value at its FIRST occurrence in a file (cli.py does). A repeat is predictable from
+the lines above it: scored in place on CredData's original values, ROC-AUC falls from 0.85 to 0.70.
 """
 from __future__ import annotations
 
 import math
-import os
-from functools import lru_cache
 
 from .stage0 import stage0
 
-NOSTRIL_CUT = 5.5      # word filter: skips 96% of synthetic identifiers; lowest hex secret scores 6.0
-MODEL = "Qwen/Qwen2.5-0.5B"   # as accurate as 1.5B and Coder-1.5B on the synthetic set, 2.3x faster
-# F1-optimal on CredData with human-shaped passwords restored (eval/rehumanize.py). Tuning on CredData
-# as published gives 0.82, which demands randomness and misses about half of human-chosen passwords.
-LLM_THRESHOLD = 0.65
-# Batch 32: fastest on an RTX 4060 laptop (larger gives nothing; per-forward overhead dominates).
-
-
-@lru_cache(maxsize=1)
-def _nostril():
-    from nostril_detector import nonsense_detector as nd
-    data = nd.dataset_from_pickle(os.path.join(os.path.dirname(nd.__file__), "ngram_data.pklz"))
-    score = nd._tfidf_score_function(data, len_threshold=25, len_penalty_exp=0.9233, repetition_penalty_exp=0.9674)
-    return lambda s: score(nd.sanitize_string(s))
-
-
-def word_like(s: str) -> bool:
-    """Nostril says real words. Strings with no letters always go on (Nostril scores only letters)."""
-    return any(c.isalpha() for c in s) and _nostril()(s) < NOSTRIL_CUT
-
-
-HEX_LOWER, HEX_UPPER = set("abcdef"), set("ABCDEF")
+MODEL = "Qwen/Qwen2.5-0.5B"
+THRESHOLD = 8.0        # log10 guesses. On CredData's original values F1 is flat from about 8 to 13.
+MIN_RANDOMNESS = 0.5   # 0.33 to 0.67 behave alike on CredData and on the synthetic set.
 
 
 def max_cost_per_char(s: str) -> float:
-    """log10 of the alphabet the string draws from: the most a uniformly random char of that kind can cost.
-    Letters count as 6 when they are all hex digits next to numbers (keys, hashes, UUIDs), else 26 per case.
-    Symbols count once each: in `xxxx-xxxx` or `a.b.c` they are structure, not randomness."""
+    """log10 of the alphabet a string draws from: the most a uniformly random char of that kind can cost.
+    Letters count as 6 when they are all hex digits next to numbers, else 26 per case; symbols once each."""
     lower, upper = {c for c in s if c.islower()}, {c for c in s if c.isupper()}
     digits = any(c.isdigit() for c in s)
-    symbols = {c for c in s if not c.isalnum()}
-    hexish = digits and lower <= HEX_LOWER and upper <= HEX_UPPER
-    n = (10 if digits else 0) + len(symbols)
+    hexish = digits and lower <= set("abcdef") and upper <= set("ABCDEF")
+    n = (10 if digits else 0) + len({c for c in s if not c.isalnum()})
     for case in (lower, upper):
         if case:
             n += 6 if hexish else 26
     return math.log10(max(n, 2))
 
 
+def combine(guesses: float, text: str) -> float:
+    """One score for both conditions: >= THRESHOLD exactly when guesses and randomness both pass."""
+    randomness = guesses / (len(text) * max_cost_per_char(text))
+    return min(guesses, randomness * THRESHOLD / MIN_RANDOMNESS)
+
+
 class Router:
-    def __init__(self, model_id: str | None = None, threshold: float = LLM_THRESHOLD, batch: int = 32,
-                 word_filter: bool = False):
-        self.model_id, self.threshold, self.batch, self.word_filter = model_id, threshold, batch, word_filter
-        self._scorer = None
+    def __init__(self, model_id: str | None = None, threshold: float = THRESHOLD, batch: int = 32):
+        self.model_id, self.threshold, self.batch, self._scorer = model_id, threshold, batch, None
 
     def decide(self, cands: list[tuple[str, str, str]]) -> list[tuple[bool, str, float | None]]:
-        """cands: (prefix, text, closing). Returns (flagged, reason, LLM score or None) for each."""
+        """cands: (prefix, text, closing). Returns (flagged, reason, combined score or None) for each."""
         out: list = [None] * len(cands)
         to_llm = []
         for k, (_, text, _) in enumerate(cands):
             v = stage0(text)
             if v:
                 out[k] = (v[0] == "flag", v[1], None)
-            elif self.word_filter and word_like(text):
-                out[k] = (False, "word_like", None)
             else:
                 to_llm.append(k)
         if to_llm:
@@ -80,6 +62,6 @@ class Router:
             costs = self._scorer.canonical_many(
                 [(cands[k][0], cands[k][1] + cands[k][2]) for k in to_llm], batch=self.batch)
             for k, c in zip(to_llm, costs):
-                score = c / len(cands[k][1]) / max_cost_per_char(cands[k][1])
+                score = combine(c, cands[k][1])
                 out[k] = (score >= self.threshold, "llm", score)
         return out

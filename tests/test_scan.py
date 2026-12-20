@@ -1,10 +1,15 @@
 """Fast tests: no model download. The DP test uses a tiny random-weight GPT-2 if transformers can build one."""
 import math
+import os
+import sys
 
 import pytest
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
 from llmdp_scan.extract import extract
-from llmdp_scan.router import max_cost_per_char, word_like
+from eval.scorers import is_human_shaped, word_like
+from llmdp_scan.router import THRESHOLD, combine, max_cost_per_char
 from llmdp_scan.features import entropy
 from llmdp_scan.stage0 import stage0
 
@@ -39,6 +44,12 @@ def test_max_cost_per_char():
     assert math.isclose(max_cost_per_char("84629175"), 1.0)
 
 
+def test_combine_needs_both():
+    assert combine(40.0, "q8Zt2LmVx91KpR4wTy7Nc3Bd") >= THRESHOLD        # many guesses, random
+    assert combine(23.0, "TestScrapeLoopRunReportsForAllTargetsInGroup") < THRESHOLD   # many guesses, wordy
+    assert combine(2.0, "password") < THRESHOLD                          # few guesses
+
+
 def test_entropy():
     assert entropy("aaaa") == 0
     assert math.isclose(entropy("abcd"), 2.0)
@@ -69,14 +80,9 @@ def test_dp_matches_canonical_upper_bound():
     assert s.cost(prompt, target, closed=True).log10 <= dp + 1e-3  # overshoot only adds mass
 
 
-def test_slot_score_and_rehumanize():
-    import random
-
-    from eval.rehumanize import is_human_shaped, mask, rehumanize
+def test_slot_score_and_human_shape():
     from llmdp_scan.slot import OTHER, SECRET, slot_score
 
     assert slot_score([-1.0] * len(SECRET) + [-9.0] * len(OTHER)) > 0   # secret placeholders likelier
     assert slot_score([-9.0] * len(SECRET) + [-1.0] * len(OTHER)) < 0
     assert is_human_shaped("Jksxj5763!") and not is_human_shaped("q8Zt2LmVx91KpR4w")
-    words = {n: (["a" * n], [1.0]) for n in range(2, 11)}
-    assert mask(rehumanize("Jksxj5763!", random.Random(0), words)) == mask("Jksxj5763!")

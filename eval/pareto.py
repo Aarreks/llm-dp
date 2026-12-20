@@ -39,21 +39,17 @@ def main(data, out):
         fn(*rows[0])
         df[name], cost[name] = timed(fn, rows)
 
-    # The shipped decision path (Stage 0 + LLM) and the same with the Nostril word filter, timed end to end,
-    # first and alone on the GPU so the other model doesn't slow it.
+    # The shipped decision path (Stage 0 + LLM guesses), timed end to end, first and alone on the GPU.
     from llmdp_scan.router import Router
     rt = Router()  # shipped config, including its own (smaller) model
     cands3 = list(zip(df.prefix, df.candidate, df.closing))
-    rt.decide(cands3[:32])  # warm up Nostril and CUDA
-    for name, wf in [("router (default)", False), ("router + word filter", True)]:
-        rt.word_filter = wf
-        t = time.perf_counter()
-        v = rt.decide(cands3)
-        ms = (time.perf_counter() - t) / len(cands3) * 1000
-        s = np.array([x[2] if x[1] == "llm" else (1e9 if x[0] else -1e9) for x in v])
-        m = metrics(y, s)
-        res.append({"method": name, "ms": ms, "ROC-AUC": m["ROC-AUC"], "FPR@95R": m["FPR@95R"],
-                    "to_llm": np.mean([x[1] == "llm" for x in v])})
+    rt.decide(cands3[:32])  # warm up CUDA
+    t = time.perf_counter()
+    v = rt.decide(cands3)
+    ms = (time.perf_counter() - t) / len(cands3) * 1000
+    s = np.array([x[2] if x[1] == "llm" else (1e9 if x[0] else -1e9) for x in v])
+    m = metrics(y, s)
+    res.append({"method": "llmdp-scan as shipped", "ms": ms, "ROC-AUC": m["ROC-AUC"], "FPR@95R": m["FPR@95R"]})
     del rt
     import torch
     torch.cuda.empty_cache()
@@ -86,7 +82,7 @@ def main(data, out):
 
     fig, ax = plt.subplots(figsize=(7, 4.5))
     for _, x in r.iterrows():
-        staged = "Stage" in x.method or "router" in x.method
+        staged = "Stage" in x.method or "shipped" in x.method
         ax.scatter(x.ms, x["FPR@95R"], c="tab:red" if x.pareto else "tab:gray", marker="o" if staged else "x")
         ax.annotate(x.method.replace("_per_char", ""), (x.ms, x["FPR@95R"]), fontsize=7,
                     xytext=(4, 2),
