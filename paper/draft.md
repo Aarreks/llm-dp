@@ -81,7 +81,7 @@ We fine-tune the same encoder (ettin-encoder-17m, the base of cbx-secrets-detect
 
 **The benchmark rewards the wrong model.** On published data the model trained on published data looks best and the one trained on real values looks worst. On real values the order is reversed.
 
-**Published data teaches a shortcut.** No true value repeats near itself in the published files, while 41% of non-secrets do, so "it appears twice" becomes evidence of a non-secret. Tested on the consistent version, the published-trained model finds 95% of true values that appear once and 52% of those that repeat. Training on the consistent version removes the gap (95% and 96%). It does not teach the model that passwords can be words; that takes the structure-preserving version.
+**Published data teaches a shortcut.** Almost no true value repeats near itself in the published files, while 41% of non-secrets do, so "it appears twice" becomes evidence of a non-secret. Tested on the consistent version, the published-trained model finds 95% of true values that appear once and 52% of those that repeat. Training on the consistent version removes the gap (95% and 96%). It does not teach the model that passwords can be words; that takes the structure-preserving version.
 
 **Part of the gain is a looser threshold.** At the default threshold the models trained on more realistic data also flag more non-secrets (5% published, 9% structure-preserving, 11% original). The last column removes this by fixing the false-alarm rate: the password gain shrinks from 46 to 31 points and the intervals still do not overlap.
 
