@@ -13,7 +13,8 @@ We put the original values back, from the source commits CredData itself downloa
 - **Learned and randomness-based detectors drop sharply. Pattern-based ones do not.** The ranking changes: CredSweeper leads Betterleaks 98% to 64% on the benchmark and trails it 44% to 70% on real passwords.
 - **It is not just trivial passwords**, one large repository, or bad labels ([checks](results/creddata_tools/strata.md)).
 - **There are two causes.** Real words become random strings, which flatters anything that looks at the value. Copies of one value stop matching, which flatters models that read context ([breakdown](results/creddata_variants/variants.md)).
-- **It is fixable.** Swapping words for similar words, and using one replacement per value, closes 70% to 82% of the gap ([obfuscate.py](eval/obfuscate.py)).
+- **It also mis-trains detectors.** The same model finds 21% of real passwords when trained on the published data and 64% when trained on real values, at equal false alarms ([training](results/creddata_train/ettin-encoder-17m.md)).
+- **It is fixable.** Swapping words for similar words, and using one replacement per value, closes 70% to 82% of the detectors' gap and raises the trained model from 21% to 53% ([obfuscate.py](eval/obfuscate.py)).
 
 **Paper draft: [paper/draft.md](paper/draft.md).** Tables: [scanners](results/creddata_tools/tools.md), [neural detectors](results/creddata_neural), [string and LLM scorers](results/creddata_variants/variants.md), [what real credentials look like](results/creddata_variants/characterize.md).
 

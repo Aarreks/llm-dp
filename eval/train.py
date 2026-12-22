@@ -89,16 +89,18 @@ def report(d, y, rep, preds, out, name, seeds):
     groups = [g.to_numpy() for _, g in pd.Series(np.arange(len(d))).groupby(d.repo.to_numpy())]
     rng = np.random.default_rng(0)
     draws = [np.concatenate([groups[k] for k in rng.integers(0, len(groups), len(groups))]) for _ in range(500)]
-    def metrics(f, dst, idx=slice(None)):
-        yy, ff = y[idx], f[idx]
+    def metrics(score, dst, idx=slice(None)):
+        yy, ff = y[idx], score[idx] >= 0.5
+        strict = score[idx] > np.quantile(score[idx][~yy], 0.95)   # same false-alarm rate for every model
         rate = lambda m: ff[m[idx]].mean() if m[idx].any() else np.nan
         return {"F1": prf(yy, ff)[2], "precision": prf(yy, ff)[0], "recall": rate(y), "recall, passwords": rate(pw),
                 "recall, value repeated nearby": rate(y & rep[dst]), "recall, value not repeated": rate(y & ~rep[dst]),
-                "flagged non-secrets": rate(~y)}
+                "flagged non-secrets": rate(~y), "recall at 5% false alarms": strict[y[idx]].mean(),
+                "recall, passwords, at 5% false alarms": strict[pw[idx]].mean()}
     rows = []
     for src in TREES:
         for dst in TREES:
-            fs = [preds[(s, src, dst)] >= 0.5 for s in range(seeds)]
+            fs = [preds[(s, src, dst)] for s in range(seeds)]
             point = pd.DataFrame([metrics(f, dst) for f in fs])
             boot = pd.DataFrame([metrics(fs[k % seeds], dst, idx) for k, idx in enumerate(draws)]).quantile([0.025, 0.975])
             rows.append({"trained on": src, "tested on": dst, **{c: point[c].mean() for c in point},
@@ -109,7 +111,8 @@ def report(d, y, rep, preds, out, name, seeds):
     md = [f"# {name}: fine-tuned on each version, tested on each version\n\n{len(d)} rows ({y.mean():.1%} true), "
           f"{d.repo.nunique()} repositories with at most {d.groupby('repo').size().max()} rows each; repository-disjoint folds, "
           f"mean of {seeds} seeds, threshold 0.5. Intervals resample repositories."]
-    for c in ("F1", "recall, passwords", "recall, value repeated nearby", "recall, value not repeated", "precision", "flagged non-secrets"):
+    for c in ("F1", "recall, passwords", "recall at 5% false alarms", "recall, passwords, at 5% false alarms",
+              "recall, value repeated nearby", "recall, value not repeated", "precision", "flagged non-secrets"):
         cell = {(x["trained on"], x["tested on"]): f"{x[c]:.3f} ({x[c + ', 95%']})" for x in rows}
         t = pd.DataFrame([[cell[(a, b)] for b in TREES] for a in TREES], index=TREES, columns=[f"on {b}" for b in TREES])
         md.append(f"## {c}\n\n" + t.rename_axis("trained on").to_markdown())

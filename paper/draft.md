@@ -4,7 +4,7 @@ Draft, December 2026.
 
 ## Abstract
 
-Secret detectors are trained and compared on CredData, a widely used public benchmark of credentials in source code. To avoid redistributing live credentials, CredData replaces every character of each true credential with a random one of the same class, and leaves the non-secrets as they were. We recover the original values from the benchmark's own pinned source commits and score the same labeled rows both ways. The scrambling turns human-chosen passwords into random strings and breaks the repetition of values within a file. Learned and randomness-based detectors look far better than they are: CredSweeper finds 98% of true passwords on the published benchmark and 44% of the same passwords with their real values; a neural detector evaluated on repositories it never trained on falls from 90% to 20%; OpenAI Privacy Filter, which reports CredData scores in its model card, falls from 90% to 37%. Pattern-based tools do not fall. A structure-preserving scramble, which swaps words for similar words and keeps repeats consistent, closes 70% to 82% of the password-recall gap for the affected detectors without publishing the original values of anything but common defaults.
+Secret detectors are trained and compared on CredData, a widely used public benchmark of credentials in source code. To avoid redistributing live credentials, CredData replaces every character of each true credential with a random one of the same class, and leaves the non-secrets as they were. We recover the original values from the benchmark's own pinned source commits and score the same labeled rows both ways. The scrambling turns human-chosen passwords into random strings and breaks the repetition of values within a file. Learned and randomness-based detectors look far better than they are: CredSweeper finds 98% of true passwords on the published benchmark and 44% of the same passwords with their real values; a neural detector evaluated on repositories it never trained on falls from 90% to 20%; OpenAI Privacy Filter, which reports CredData scores in its model card, falls from 90% to 37%. Pattern-based tools do not fall. A structure-preserving scramble, which swaps words for similar words and keeps repeats consistent, closes 70% to 82% of the password-recall gap for the affected detectors without publishing the original values of anything but common defaults. The damage carries into training: at the same false-alarm rate, a classifier trained on the published data finds 21% of real passwords, one trained on the structure-preserving version finds 53%, and one trained on the real values finds 64%.
 
 ## 1. Problem
 
@@ -70,7 +70,20 @@ Across the seven string and language-model scorers in our variants table, the me
 
 ## 6. Does scrambled data also mis-train detectors?
 
-Running: the same encoder fine-tuned on each version and tested on all four, over five repository-disjoint folds ([eval/train.py](../eval/train.py)).
+We fine-tune the same encoder (ettin-encoder-17m, the base of cbx-secrets-detector) four times, once per version, to classify a marked value in its context. Rows, labels and folds are identical; only the spelling of true credentials differs. One repository holds 24% of CredData, so we keep at most 100 rows per repository (11,535 rows, 327 repositories). Results are out-of-fold over five repository-disjoint folds and three seeds ([full tables](../results/creddata_train/ettin-encoder-17m.md)).
+
+| Trained on | F1 on published | F1 on real values | Real passwords found | Same, at 5% false alarms |
+| --- | --- | --- | --- | --- |
+| Published | 0.95 | 0.67 (0.62 to 0.71) | 22% | 21% (15 to 29) |
+| Consistent | 0.95 | 0.74 (0.70 to 0.78) | 28% | 26% (19 to 37) |
+| Structure-preserving | 0.93 | 0.83 (0.80 to 0.86) | 68% | 53% (42 to 62) |
+| Original | 0.91 | 0.86 (0.84 to 0.88) | 81% | 64% (53 to 72) |
+
+**The benchmark rewards the wrong model.** On published data the model trained on published data looks best and the one trained on real values looks worst. On real values the order is reversed.
+
+**Published data teaches a shortcut.** No true value repeats near itself in the published files, while 41% of non-secrets do, so "it appears twice" becomes evidence of a non-secret. Tested on the consistent version, the published-trained model finds 95% of true values that appear once and 52% of those that repeat. Training on the consistent version removes the gap (95% and 96%). It does not teach the model that passwords can be words; that takes the structure-preserving version.
+
+**Part of the gain is a looser threshold.** At the default threshold the models trained on more realistic data also flag more non-secrets (5% published, 9% structure-preserving, 11% original). The last column removes this by fixing the false-alarm rate: the password gain shrinks from 46 to 31 points and the intervals still do not overlap.
 
 ## 7. Limits
 
@@ -78,6 +91,7 @@ Running: the same encoder fine-tuned on each version and tested on all four, ove
 - CredData's rows come from CredSweeper's own rules, so rules-only recall near 100% on published data is by construction. The comparison between versions is unaffected.
 - The original values have been public on GitHub for years, and language models may have seen them. That would lower likelihood scores on original values only, and we cannot separate it from guessability here.
 - The structure-preserving scramble reveals length, character classes and the approximate popularity of a password's words. A release would need a secret seed and a check against the original values.
+- The training experiment uses one small encoder. We did not retrain CredSweeper or any released detector.
 - cbx-secrets-detector and Privacy Filter see windows of up to 1,300 characters plus the value, not whole files.
 
 ## 8. Ethics
@@ -86,7 +100,7 @@ The original values are public in the source repositories. We never tested wheth
 
 ## 9. Recommendations
 
-Report password recall separately. Treat CredData F1 for learned, entropy or likelihood-based detectors as an upper bound. When releasing obfuscated secrets, replace words with words, and use one replacement per value.
+Report password recall separately. Treat CredData F1 for learned, entropy or likelihood-based detectors as an upper bound. Do not train on it without repairing the scramble. When releasing obfuscated secrets, replace words with words, and use one replacement per value.
 
 ## References
 
