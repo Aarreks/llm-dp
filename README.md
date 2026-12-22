@@ -6,13 +6,27 @@ The scanner asks a small code LLM (Qwen2.5-0.5B) how many guesses it would need 
 
 ![CredData findings](results/creddata/findings.png)
 
+## In progress (Dec 22, 2026): off-the-shelf scanners
+
+The same CredData rows, with true credentials as published (scrambled) and with their original values. Recall on true passwords:
+
+| Detector | As published | Original values |
+| --- | --- | --- |
+| CredSweeper 1.21 (rules + ML) | 98% | 44% |
+| cbx-secrets-detector-17M, on repos it was not trained on | 90% | 20% |
+| detect-secrets | 50% | 11% |
+| Betterleaks | 64% | 70% |
+| Gitleaks 8.30 | 6% | 6% |
+
+CredSweeper also misses strong real passwords: 99% as published, 78% original for passwords above 10^10 guesses. Tables: [scanners](results/creddata_tools/tools.md), [by password strength](results/creddata_tools/strata.md), [neural](results/creddata_neural/cbx.csv).
+
 ## Findings
 
 All numbers are on [Samsung CredData](https://github.com/Samsung/CredData): 26,637 labeled candidates from 327 repos, half of them true credentials, 10 splits with train and test repos disjoint. Tables: [published](results/creddata/compare.md), [original values](results/creddata_original_first/compare.md).
 
 ### 1. CredData as published overstates every string scorer
 
-CredData replaces each true credential, character by character, with a random one of the same class. Its download script checks out the source repos first, so the original values are still on disk at the same line and column ([eval/creddata_original.py](eval/creddata_original.py)). Comparing the two shows what the scrambling changes:
+CredData replaces each true credential, character by character, with a random one of the same class. Its download script checks out the source repos first, so the original values are still on disk at the same line and column ([eval/creddata_trees.py](eval/creddata_trees.py)). Comparing the two shows what the scrambling changes:
 
 - **True values become random.** 69% of true passwords have human shapes such as `Aaaaa9999!` (1% would if they were random). The originals include `password` (true in 40 repos), `guest`, `postgres`, `secret`, `changeme` and `admin`. They are published as gibberish, which is what entropy and token efficiency reward. Non-secrets are left as they were.
 - **True values stop repeating.** In the original files, 41% of true credentials already appear in the 20 lines above them (74% of keys: fixtures repeat them). Each occurrence is scrambled separately, so in the published files none do. Non-secrets repeat 40% of the time in both. Any model that reads context gets a free signal.
@@ -79,9 +93,11 @@ Pre-commit (`.pre-commit-config.yaml` in the target repo):
 python eval/creddata.py path/to/CredData data/creddata.csv
 python eval/compare.py data/creddata.csv results/creddata                      # ~15 min on an RTX 4060
 
-# Original values. The output holds real credentials that are public on GitHub: keep it out of any
+# Original values. These outputs hold real credentials that are public on GitHub: keep them out of any
 # repository, never test whether a value is live, publish aggregate numbers only.
-python eval/creddata_original.py path/to/CredData data/creddata.csv /private/original_first.csv first
+python eval/creddata_trees.py path/to/CredData /private/trees
+python eval/creddata.py path/to/CredData /private/original_first.csv --tree /private/trees/original \
+    --ids-from data/creddata.csv --first
 python eval/compare.py /private/original_first.csv results/creddata_original_first
 python eval/figure.py results
 
@@ -91,13 +107,14 @@ python eval/run_eval.py data/synthetic.csv results/synthetic                   #
 python eval/pareto.py data/synthetic.csv results/synthetic
 ```
 
-`creddata_original.py` without `first` keeps each value in place ([results](results/creddata_original/compare.md)). `compare.py --slot` adds slot typing (7× slower).
+`creddata.py --tree` without `--first` keeps each value in place ([results](results/creddata_original/compare.md)). `compare.py --slot` adds slot typing (7× slower).
 
 ## Layout
 
 ```
 llmdp_scan/   router.py (decision)  dp.py (LLM scoring, token DP)  stage0.py  extract.py  slot.py  cli.py
-eval/         creddata.py  creddata_original.py  compare.py  figure.py  scorers.py (baselines)
+eval/         creddata.py  creddata_trees.py  obfuscate.py  compare.py  variants.py  characterize.py
+              tools.py  strata.py  windows.py  neural.py  train.py  figure.py  scorers.py (baselines)
               make_synthetic.py  run_eval.py  pareto.py  secretbench.py (untested converter)
 results/      creddata/ (published)  creddata_original*/ (original values)  synthetic/
 SPEC.md       the original plan and hypotheses
@@ -113,4 +130,4 @@ SPEC.md       the original plan and hypotheses
 - CredData's candidates come from keyword-selected lines. A scan of every string in a repo is a different distribution, and nothing here measures it.
 - SecretBench has real values and different labels (access requested Nov 27, 2026). It would test whether these results carry over and allow the memorization check: do leaked keys cost fewer guesses than fresh ones?
 - Speed: candidates in one file share most of their context, so compute the prefix once and reuse its KV cache.
-- Closest prior work: [token efficiency](https://lookingatcomputer.substack.com/p/rare-not-random) (tokenizer only, no context), [Secretron](https://arxiv.org/abs/2608.04523) (supervised on SecretBench), detect-secrets' gibberish filter and Nostril (character models).
+- Closest prior work: [Surprise Masking](https://arxiv.org/abs/2610.22988) (Oct 2026) scores text windows by language-model likelihood to filter private data, and tests on CredData; it predates the CredData results here. [Token efficiency](https://lookingatcomputer.substack.com/p/rare-not-random) (tokenizer only, no context), [Secretron](https://arxiv.org/abs/2608.04523) (supervised on SecretBench), detect-secrets' gibberish filter and Nostril (character models).
