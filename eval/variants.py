@@ -15,7 +15,8 @@ import pandas as pd
 from sklearn.metrics import roc_auc_score
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from eval.compare import (BIG, GITLEAKS, LLM_FULL, LLM_NONE, SHIPPED, TOKEFF, fixed_methods, load, tune)  # noqa: E402
+from eval.compare import (BIG, GITLEAKS, LLM_FULL, LLM_NONE, SHIPPED, TOKEFF, fixed_methods, tune)  # noqa: E402
+from llmdp_scan.router import THRESHOLD  # noqa: E402
 
 METHODS = [GITLEAKS, "Shannon entropy", "token efficiency (cl100k)", TOKEFF, LLM_NONE, LLM_FULL, SHIPPED]
 
@@ -26,14 +27,17 @@ def main(out, *specs):
     for spec in specs:
         name, rest = spec.split("=", 1)
         csv_path, scores = rest.rsplit(":", 1)
-        data[name] = load(csv_path, scores)[0]
+        d = pd.read_csv(csv_path, keep_default_na=False, usecols=["id", "category", "label", "candidate"])   # contexts are huge
+        d = d.merge(pd.read_csv(os.path.join(scores, "scores.csv")), on="id")
+        data[name] = d.assign(s0=d.s0.fillna(""))
     ids = set.intersection(*[set(d.id) for d in data.values()])
     data = {k: d[d.id.isin(ids)].sort_values("id").reset_index(drop=True) for k, d in data.items()}
     base = next(iter(data.values()))
     y = base.label.astype(int).to_numpy().astype(bool)
     pw = (base.category.str.split(":").str[0] == "Password").to_numpy() & y
     M = {k: fixed_methods(d) for k, d in data.items()}
-    thr = {m: (3.5 if m == GITLEAKS else tune(y, M[next(iter(data))][m])[0]) for m in METHODS}
+    fixed = {GITLEAKS: 3.5, SHIPPED: THRESHOLD}
+    thr = {m: fixed.get(m) or tune(y, M[next(iter(data))][m])[0] for m in METHODS}
     rows = []
     for k in data:
         for m in METHODS:

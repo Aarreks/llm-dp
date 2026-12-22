@@ -75,15 +75,21 @@ def opf(path):
 
 
 @torch.inference_mode()
-def flag(model, rows, batch=32):
+def flag(model, rows, budget=12000):
+    """budget: padded tokens per batch, so long windows do not overflow an 8 GB GPU"""
     tok, tag, spans, special = model
     texts = ["".join(r) for r in rows]
     enc = tok(texts, add_special_tokens=False, return_offsets_mapping=True)
     order = np.argsort([len(x) for x in enc["input_ids"]])
     out = np.zeros(len(rows), bool)
     lead = 1 if special else 0
-    for k in range(0, len(order), batch):
-        idx = order[k:k + batch]
+    k = 0
+    while k < len(order):
+        size = 1
+        while k + size < len(order) and size < 128 and (size + 1) * (len(enc["input_ids"][order[k + size]]) + 2) <= budget:
+            size += 1
+        idx = order[k:k + size]
+        k += size
         ids = [([special[0]] if special else []) + enc["input_ids"][i] + ([special[1]] if special else []) for i in idx]
         width = max(map(len, ids))
         x = torch.tensor([r + [tok.pad_token_id or 0] * (width - len(r)) for r in ids], device="cuda")
@@ -122,7 +128,7 @@ def main():
     res, fl = [], {}
     for t in TREES:
         t0 = time.perf_counter()
-        fl[t] = flag(model, d[t].tolist(), 64 if a.kind == "opf" else 32)
+        fl[t] = flag(model, d[t].tolist())
         p, r, f1 = prf(y, fl[t])
         res.append({"model": a.kind, "tree": t, "rows": len(d), "repos": d.repo.nunique(), "precision": p, "recall": r, "F1": f1,
                     "recall, passwords": fl[t][pw].mean(), "recall, other": fl[t][y & ~pw].mean(), "flagged non-secrets": fl[t][~y].mean()})
