@@ -6,19 +6,13 @@ The scanner asks a small code LLM (Qwen2.5-0.5B) how many guesses it would need 
 
 ![CredData findings](results/creddata/findings.png)
 
-## In progress (Dec 22, 2026): off-the-shelf scanners
+## Main result: the benchmark flatters learned detectors
 
-The same CredData rows, with true credentials as published (scrambled) and with their original values. Recall on true passwords:
+CredData scrambles true credentials before release. Same rows, same labels, true passwords found:
 
-| Detector | As published | Original values |
-| --- | --- | --- |
-| CredSweeper 1.21 (rules + ML) | 98% | 44% |
-| cbx-secrets-detector-17M, on repos it was not trained on | 90% | 20% |
-| detect-secrets | 50% | 11% |
-| Betterleaks | 64% | 70% |
-| Gitleaks 8.30 | 6% | 6% |
+![Password recall by detector](results/creddata_tools/detectors.png)
 
-CredSweeper also misses strong real passwords: 99% as published, 78% original for passwords above 10^10 guesses. Tables: [scanners](results/creddata_tools/tools.md), [by password strength](results/creddata_tools/strata.md), [neural](results/creddata_neural/cbx.csv).
+Draft paper: [paper/draft.md](paper/draft.md). Tables: [scanners](results/creddata_tools/tools.md), [by password strength](results/creddata_tools/strata.md), [neural detectors](results/creddata_neural), [string and LLM scorers](results/creddata_variants/variants.md).
 
 ## Findings
 

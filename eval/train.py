@@ -96,6 +96,7 @@ def main():
     ap.add_argument("--epochs", type=int, default=3)
     ap.add_argument("--lr", type=float, default=1e-4)
     a = ap.parse_args()
+    torch.cuda.set_per_process_memory_fraction(0.8)   # reuse cached blocks; spilling to shared memory is 10x slower
     from transformers import AutoTokenizer
     tok = AutoTokenizer.from_pretrained(a.model)
     d = pd.read_pickle(a.windows).reset_index(drop=True)

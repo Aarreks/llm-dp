@@ -112,6 +112,7 @@ def main():
     ap.add_argument("--n", type=int)
     ap.add_argument("--root")
     a = ap.parse_args()
+    torch.cuda.set_per_process_memory_fraction(0.8)   # reuse cached blocks; spilling to shared memory is 10x slower
     d = pd.read_pickle(a.windows)
     if a.kind == "cbx":   # leave out the repositories the model was trained on
         snap = json.load(open(os.path.join(a.root, "snapshot.json"), encoding="utf-8"))
