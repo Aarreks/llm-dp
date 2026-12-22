@@ -24,3 +24,23 @@ Scored by value.
 | Betterleaks                   | weak (10^3 to 10^6)                       | 934 |     130 |       0.642 |        0.683 |      0.703 |      0.704 |                  0.062 |     0.023 |      0.116 |
 | Betterleaks                   | medium (10^6 to 10^10)                    | 547 |     112 |       0.680 |        0.744 |      0.748 |      0.751 |                  0.071 |     0.036 |      0.110 |
 | Betterleaks                   | strong (> 10^10)                          | 442 |      85 |       0.633 |        0.613 |      0.638 |      0.629 |                 -0.005 |    -0.035 |      0.017 |
+
+# Robustness of the overall password drop
+
+| tool                          | passwords                                      |    n |   published |   consistent |   faithful |   original |   original - published |   95% low |   95% high |
+|:------------------------------|:-----------------------------------------------|-----:|------------:|-------------:|-----------:|-----------:|-----------------------:|----------:|-----------:|
+| CredSweeper 1.21 (rules + ML) | all rows                                       | 2569 |       0.982 |        0.906 |      0.594 |      0.438 |                 -0.544 |    -0.623 |     -0.478 |
+| CredSweeper 1.21 (rules + ML) | each repository weighted equally               | 2569 |       0.971 |        0.910 |      0.565 |      0.399 |                 -0.572 |    -0.628 |     -0.515 |
+| CredSweeper 1.21 (rules + ML) | values never labeled non-secret in these files | 2088 |       0.985 |        0.943 |      0.677 |      0.515 |                 -0.469 |    -0.545 |     -0.407 |
+| CredSweeper 1.21 (rules only) | all rows                                       | 2569 |       0.995 |        0.930 |      0.857 |      0.797 |                 -0.198 |    -0.248 |     -0.151 |
+| CredSweeper 1.21 (rules only) | each repository weighted equally               | 2569 |       0.991 |        0.934 |      0.817 |      0.766 |                 -0.225 |    -0.270 |     -0.183 |
+| CredSweeper 1.21 (rules only) | values never labeled non-secret in these files | 2088 |       0.995 |        0.964 |      0.906 |      0.841 |                 -0.155 |    -0.208 |     -0.105 |
+| detect-secrets                | all rows                                       | 2569 |       0.504 |        0.503 |      0.183 |      0.112 |                 -0.392 |    -0.476 |     -0.319 |
+| detect-secrets                | each repository weighted equally               | 2569 |       0.499 |        0.464 |      0.157 |      0.096 |                 -0.403 |    -0.459 |     -0.349 |
+| detect-secrets                | values never labeled non-secret in these files | 2088 |       0.527 |        0.539 |      0.216 |      0.137 |                 -0.390 |    -0.492 |     -0.303 |
+| Gitleaks 8.30                 | all rows                                       | 2569 |       0.061 |        0.068 |      0.079 |      0.058 |                 -0.003 |    -0.037 |      0.032 |
+| Gitleaks 8.30                 | each repository weighted equally               | 2569 |       0.065 |        0.063 |      0.070 |      0.057 |                 -0.008 |    -0.025 |      0.007 |
+| Gitleaks 8.30                 | values never labeled non-secret in these files | 2088 |       0.073 |        0.081 |      0.095 |      0.070 |                 -0.002 |    -0.039 |      0.039 |
+| Betterleaks                   | all rows                                       | 2569 |       0.640 |        0.647 |      0.696 |      0.697 |                  0.057 |     0.028 |      0.088 |
+| Betterleaks                   | each repository weighted equally               | 2569 |       0.670 |        0.640 |      0.680 |      0.686 |                  0.017 |    -0.001 |      0.034 |
+| Betterleaks                   | values never labeled non-secret in these files | 2088 |       0.645 |        0.677 |      0.691 |      0.690 |                  0.045 |     0.021 |      0.076 |

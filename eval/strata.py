@@ -1,4 +1,5 @@
 """Is a scanner right to skip real passwords because they are trivial? Recall by how guessable the REAL password is.
+Also two robustness checks on the overall drop: every repository weighted equally, and inconsistently labeled values removed.
 
     python eval/strata.py path/to/CredData /private/reports results/creddata_tools published=... original=/private/trees/original ...
 
@@ -33,12 +34,25 @@ def main(root, reports, out, *specs):
     orig = np.array(vals["original"], dtype=object)
     y = pw[keep] & np.array([v is not None for v in orig])
     g = np.array([zxcvbn(v[:64])["guesses_log10"] if ok else np.nan for v, ok in zip(orig, y)])
-    res = []
+    noisy = {v for v, t in zip(vals["original"], sub.true) if not t and v is not None}
+    clean = y & ~np.isin(orig.astype(str), list(noisy))
+    res, robust = [], []
     for tool in ("credsweeper", "credsweeper_rules", "detect-secrets", "gitleaks", "betterleaks"):
         fl = {}
         for t in trees:
             d = json.load(open(os.path.join(reports, f"{tool}__{t}.findings.json"), encoding="utf-8"))
             fl[t] = flags(sub, d["findings"], vals[t])[1]
+        for name, m, each in (("all rows", y, False), ("each repository weighted equally", y, True),
+                              ("values never labeled non-secret in these files", clean, False)):
+            rec = {t: pd.Series(fl[t][m]).groupby(sub.repo[m].to_numpy()).mean() if each else pd.Series(fl[t][m]) for t in trees}
+            rng = np.random.default_rng(0)
+            if each:
+                gap = (rec["original"] - rec["published"]).to_numpy()
+                ci = np.quantile(gap[rng.integers(0, len(gap), (1000, len(gap)))].mean(1), [0.025, 0.975])
+            else:
+                ci = bootstrap(sub, y, fl["published"], fl["original"], m)
+            robust.append({"tool": d["tool"], "passwords": name, "n": int(m.sum()), **{t: rec[t].mean() for t in trees},
+                           "original - published": rec["original"].mean() - rec["published"].mean(), "95% low": ci[0], "95% high": ci[1]})
         for lo, hi, name in BINS:
             m = y & (g > lo) & (g <= hi)
             ci = bootstrap(sub, y, fl["published"], fl["original"], m)
@@ -48,6 +62,7 @@ def main(root, reports, out, *specs):
     r = pd.DataFrame(res)
     r.to_csv(os.path.join(out, "strata.csv"), index=False)
     md = "# Password recall by the strength of the real password\n\nScored by value.\n\n" + r.to_markdown(index=False, floatfmt=".3f")
+    md += "\n\n# Robustness of the overall password drop\n\n" + pd.DataFrame(robust).to_markdown(index=False, floatfmt=".3f")
     open(os.path.join(out, "strata.md"), "w", encoding="utf-8").write(md + "\n")
     print(md)
 

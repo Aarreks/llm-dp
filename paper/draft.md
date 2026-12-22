@@ -58,7 +58,7 @@ Two properties are lost. **Guessability:** real passwords are words and defaults
 
 **The ranking changes.** On published passwords CredSweeper is far ahead of Betterleaks (98% to 64%). On the real ones Betterleaks is ahead of CredSweeper with its ML filter (70% to 44%).
 
-**It is not only trivial passwords.** A detector may be right to ignore `password`. But for real passwords that take more than 10^10 guesses, CredSweeper still falls from 99% to 78%, and for those between 10^6 and 10^10 from 99% to 43%. Dropping every password value that CredData also labels as a non-secret somewhere leaves 1,932 rows and a fall from 99% to 55%.
+**It is not only trivial passwords.** A detector may be right to ignore `password`. But for real passwords that take more than 10^10 guesses, CredSweeper still falls from 99% to 78%, and for those between 10^6 and 10^10 from 99% to 43%. Dropping every password whose value the same files also label as a non-secret leaves 2,088 rows and a fall from 99% to 52%. Weighting every repository equally gives 97% to 40% ([robustness table](../results/creddata_tools/strata.md)).
 
 **Two causes, and they hit different methods.** For scorers that look at the string alone, repetition is irrelevant and lost guessability explains the whole drop (token efficiency: ROC-AUC 0.88 published, 0.88 consistent, 0.76 original). For a language model that scores a value given the code above it, repetition explains most of it (0.98 published, 0.74 consistent, 0.69 original): once a real key appears twice, the second copy is easy to predict. Scoring each value at its first occurrence recovers 0.88.
 

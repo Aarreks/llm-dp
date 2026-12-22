@@ -1,9 +1,10 @@
 """Does scrambling also mis-train detectors? Train the same classifier on each version, test it on each version.
 
-    python eval/train.py /private/windows.pkl results/creddata_train [--model path-or-name] [--folds 5] [--seed 0] [--cap 9000]
+    python eval/train.py /private/windows.pkl results/creddata_train /private/preds [--model name] [--seeds 3]
 
 Fine-tunes an encoder to classify a marked value in its code context (secret or not). Folds are split by
-repository; every run in a fold sees the same rows, only the text of the true credentials differs. Threshold 0.5.
+repository, with at most --per-repo rows from each. The four models of a fold see the same rows; only the text
+of the true credentials differs.
 """
 import argparse
 import os
@@ -13,8 +14,6 @@ import time
 import numpy as np
 import pandas as pd
 import torch
-from sklearn.metrics import roc_auc_score
-from sklearn.model_selection import GroupKFold
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from eval.tools import prf  # noqa: E402
@@ -84,53 +83,88 @@ def predict(model, pad, ids):
     return out
 
 
+def report(d, y, rep, preds, out, name, seeds):
+    """Out-of-fold predictions, averaged over seeds; intervals resample whole repositories."""
+    pw = y & (d.cat == "Password").to_numpy()
+    groups = [g.to_numpy() for _, g in pd.Series(np.arange(len(d))).groupby(d.repo.to_numpy())]
+    rng = np.random.default_rng(0)
+    draws = [np.concatenate([groups[k] for k in rng.integers(0, len(groups), len(groups))]) for _ in range(500)]
+    def metrics(f, dst, idx=slice(None)):
+        yy, ff = y[idx], f[idx]
+        rate = lambda m: ff[m[idx]].mean() if m[idx].any() else np.nan
+        return {"F1": prf(yy, ff)[2], "precision": prf(yy, ff)[0], "recall": rate(y), "recall, passwords": rate(pw),
+                "recall, value repeated nearby": rate(y & rep[dst]), "recall, value not repeated": rate(y & ~rep[dst]),
+                "flagged non-secrets": rate(~y)}
+    rows = []
+    for src in TREES:
+        for dst in TREES:
+            fs = [preds[(s, src, dst)] >= 0.5 for s in range(seeds)]
+            point = pd.DataFrame([metrics(f, dst) for f in fs])
+            boot = pd.DataFrame([metrics(fs[k % seeds], dst, idx) for k, idx in enumerate(draws)]).quantile([0.025, 0.975])
+            rows.append({"trained on": src, "tested on": dst, **{c: point[c].mean() for c in point},
+                         **{f"{c}, seed range": point[c].max() - point[c].min() for c in ("F1", "recall, passwords")},
+                         **{f"{c}, 95%": f"{boot[c].iloc[0]:.3f} to {boot[c].iloc[1]:.3f}" for c in point}})
+    r = pd.DataFrame(rows)
+    r.to_csv(os.path.join(out, f"{name}.csv"), index=False)
+    md = [f"# {name}: fine-tuned on each version, tested on each version\n\n{len(d)} rows ({y.mean():.1%} true), "
+          f"{d.repo.nunique()} repositories with at most {d.groupby('repo').size().max()} rows each; repository-disjoint folds, "
+          f"mean of {seeds} seeds, threshold 0.5. Intervals resample repositories."]
+    for c in ("F1", "recall, passwords", "recall, value repeated nearby", "recall, value not repeated", "precision", "flagged non-secrets"):
+        cell = {(x["trained on"], x["tested on"]): f"{x[c]:.3f} ({x[c + ', 95%']})" for x in rows}
+        t = pd.DataFrame([[cell[(a, b)] for b in TREES] for a in TREES], index=TREES, columns=[f"on {b}" for b in TREES])
+        md.append(f"## {c}\n\n" + t.rename_axis("trained on").to_markdown())
+    open(os.path.join(out, f"{name}.md"), "w", encoding="utf-8").write("\n\n".join(md) + "\n")
+    print("\n\n".join(md))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("windows")
     ap.add_argument("out")
+    ap.add_argument("private", help="folder for per-row predictions (makes runs resumable)")
     ap.add_argument("--model", default="jhu-clsp/ettin-encoder-17m")
     ap.add_argument("--folds", type=int, default=5)
-    ap.add_argument("--only-folds", type=int, help="run just the first N folds")
-    ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--cap", type=int, default=9000, help="training rows per run")
+    ap.add_argument("--seeds", type=int, default=3)
+    ap.add_argument("--per-repo", type=int, default=100, help="rows kept per repository; one repository holds 24%% of CredData")
     ap.add_argument("--epochs", type=int, default=3)
     ap.add_argument("--lr", type=float, default=1e-4)
     a = ap.parse_args()
     torch.cuda.set_per_process_memory_fraction(0.8)   # reuse cached blocks; spilling to shared memory is 10x slower
     from transformers import AutoTokenizer
     tok = AutoTokenizer.from_pretrained(a.model)
-    d = pd.read_pickle(a.windows).reset_index(drop=True)
-    y, pw = d.true.to_numpy(bool), (d.true & (d.cat == "Password")).to_numpy(bool)
-    ids = {t: encode(tok, d[t].tolist()) for t in TREES}
+    name = a.model.split("/")[-1]
     os.makedirs(a.out, exist_ok=True)
-    path = os.path.join(a.out, a.model.split("/")[-1] + ".csv")
-    res = pd.read_csv(path).to_dict("records") if os.path.exists(path) else []
-    done = {(r["fold"], r["seed"], r["trained on"]) for r in res}
-    shuffled = d.repo.map({r: i for i, r in enumerate(np.random.default_rng(0).permutation(d.repo.unique()))})
-    for fold, (tr, te) in enumerate(GroupKFold(a.folds).split(d, y, shuffled)):
-        if a.only_folds is not None and fold >= a.only_folds:
-            break
-        tr = np.random.default_rng(fold).permutation(tr)[:a.cap]
+    os.makedirs(a.private, exist_ok=True)
+    d = pd.read_pickle(a.windows).sample(frac=1, random_state=0)
+    d = d.groupby("repo", sort=False).head(a.per_repo).reset_index(drop=True)
+    y = d.true.to_numpy(bool)
+    ids = {t: encode(tok, d[t].tolist()) for t in TREES}
+    rep = {t: np.array([v in p or v in q for p, v, q in d[t]]) for t in TREES}   # another copy inside the window?
+    print(f"{len(d)} rows, {d.repo.nunique()} repos; value repeated in its window: " + ", ".join(
+        f"{t} true {rep[t][y].mean():.2f}" for t in TREES) + f", non-secrets {rep['original'][~y].mean():.2f}", flush=True)
+    preds = {}
+    for seed in range(a.seeds):   # each seed also reshuffles which repositories share a fold
+        order = np.random.default_rng(seed).permutation(d.repo.unique())
+        fold = d.repo.map({r: i % a.folds for i, r in enumerate(order)}).to_numpy()
         for src in TREES:
-            if (fold, a.seed, src) in done:
-                continue
-            t0 = time.perf_counter()
-            model = fit(a.model, tok.pad_token_id, [ids[src][i] for i in tr], y[tr], a.seed, a.epochs, a.lr)
+            f = os.path.join(a.private, f"{name}_{seed}_{src}.npz")
+            if not os.path.exists(f):
+                t0 = time.perf_counter()
+                out = {t: np.zeros(len(d)) for t in TREES}
+                for k in range(a.folds):
+                    tr, te = np.where(fold != k)[0], np.where(fold == k)[0]
+                    model = fit(a.model, tok.pad_token_id, [ids[src][i] for i in tr], y[tr], seed, a.epochs, a.lr)
+                    for dst in TREES:
+                        out[dst][te] = predict(model, tok.pad_token_id, [ids[dst][i] for i in te])
+                    del model
+                    torch.cuda.empty_cache()
+                np.savez(f, **out)
+                print(f"seed {seed} trained on {src}: " + ", ".join(f"{t} {prf(y, out[t] >= 0.5)[2]:.3f}" for t in TREES) +
+                      f" ({time.perf_counter() - t0:.0f}s)", flush=True)
+            z = np.load(f)
             for dst in TREES:
-                s = predict(model, tok.pad_token_id, [ids[dst][i] for i in te])
-                f = s >= 0.5
-                p, r, f1 = prf(y[te], f)
-                res.append({"model": a.model, "fold": fold, "seed": a.seed, "trained on": src, "tested on": dst, "precision": p,
-                            "recall": r, "F1": f1, "ROC-AUC": roc_auc_score(y[te], s), "recall, passwords": f[pw[te]].mean(),
-                            "flagged non-secrets": f[~y[te]].mean()})
-            pd.DataFrame(res).to_csv(path, index=False)
-            print(f"fold {fold} trained on {src}: " + ", ".join(f"{r['tested on']} {r['F1']:.3f}" for r in res[-4:]) +
-                  f" ({time.perf_counter() - t0:.0f}s)", flush=True)
-            del model
-            torch.cuda.empty_cache()
-    r = pd.DataFrame(res)
-    for col in ("F1", "recall, passwords", "ROC-AUC", "precision"):
-        print(f"\n{col}\n" + r.pivot_table(index="trained on", columns="tested on", values=col).loc[TREES, TREES].round(3).to_string())
+                preds[(seed, src, dst)] = z[dst]
+    report(d, y, rep, preds, a.out, name, a.seeds)
 
 
 if __name__ == "__main__":
