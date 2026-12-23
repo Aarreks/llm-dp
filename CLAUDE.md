@@ -15,7 +15,7 @@ An audit of CredData, a public benchmark for secret detectors, plus a small LLM-
 ```sh
 pip install -e ".[eval]"         # GPU steps also need a CUDA build of PyTorch
 pytest tests
-python reproduce.py              # lists the steps; `setup` first, about 10 minutes
+python reproduce.py              # lists the steps; `setup` first, can take an hour on Windows
 ```
 
 `results/` is committed, so writing and analysis need no setup. Only new experiments need the private data.
