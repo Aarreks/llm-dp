@@ -4,7 +4,7 @@ Draft, December 2026.
 
 ## Abstract
 
-Secret detectors are trained and compared on CredData, a widely used public benchmark of credentials in source code. To avoid redistributing live credentials, CredData replaces every character of each true credential with a random one of the same class, and leaves the non-secrets as they were. We recover the original values from the benchmark's own pinned source commits and score the same labeled rows both ways. The scrambling turns human-chosen passwords into random strings and breaks the repetition of values within a file. Learned and randomness-based detectors look far better than they are: CredSweeper finds 98% of true passwords on the published benchmark and 44% of the same passwords with their real values; a neural detector evaluated on repositories it never trained on falls from 90% to 20%; OpenAI Privacy Filter, which reports CredData scores in its model card, falls from 90% to 37%. Pattern-based tools do not fall. A structure-preserving scramble, which swaps words for similar words and keeps repeats consistent, closes 70% to 82% of the password-recall gap for the affected detectors without publishing the original values of anything but common defaults. The damage carries into training: at the same false-alarm rate, a classifier trained on the published data finds 21% of real passwords, one trained on the structure-preserving version finds 53%, and one trained on the real values finds 64%.
+Secret detectors are trained and compared on CredData, a widely used public benchmark of credentials in source code. To avoid redistributing live credentials, CredData replaces every character of each true credential with a random one of the same class, and leaves the non-secrets as they were. We recover the original values from the benchmark's own pinned source commits and score the same labeled rows both ways. The scrambling turns human-chosen passwords into random strings and breaks the repetition of values within a file. Learned and randomness-based detectors look far better than they are: CredSweeper finds 98% of true passwords on the published benchmark and 44% of the same passwords with their real values; a neural detector evaluated on repositories it never trained on falls from 90% to 20%; OpenAI Privacy Filter, which reports CredData scores in its model card, falls from 90% to 37%. Two pattern-based tools, Gitleaks and Betterleaks, do not fall. A structure-preserving scramble, which swaps words for similar words and keeps repeats consistent, closes 70% to 82% of the password-recall gap for the affected detectors without publishing the original values of anything but common defaults. The damage carries into training: at the same false-alarm rate, a classifier trained on the published data finds 21% of real passwords, one trained on the structure-preserving version finds 53%, and one trained on the real values finds 64%.
 
 ## 1. Problem
 
@@ -12,7 +12,7 @@ A public benchmark of leaked credentials has to hide the credentials. The usual 
 
 The problem is that the scramble touches only one class. True credentials become random; non-secrets keep their real text. "Looks random" then predicts the label better than it does in real code.
 
-**Contributions.** (1) A paired version of CredData with four spellings of the same true credentials. (2) A measurement of what the scramble does to seven detectors, split into its two causes. (3) A scramble that keeps the properties detectors rely on. (4) A test of whether scrambled training data also mis-trains detectors.
+**Contributions.** (1) A paired version of CredData with four spellings of the same true credentials. (2) A measurement of what the scramble does to seven detectors, and which credentials it affects. (3) A scramble that keeps the properties detectors rely on. (4) A test of whether scrambled training data also mis-trains detectors.
 
 ## 2. Method
 
@@ -56,9 +56,13 @@ Two properties are lost. **Guessability:** real passwords are words and defaults
 | Betterleaks | 64% | 65% | 70% | 70% | +3 to +9 |
 | Gitleaks | 6% | 7% | 8% | 6% | −4 to +3 |
 
-**The ranking changes.** On published passwords CredSweeper is far ahead of Betterleaks (98% to 64%). On the real ones Betterleaks is ahead of CredSweeper with its ML filter (70% to 44%).
+**On passwords, the ranking changes.** As published, CredSweeper with its ML filter is far ahead of Betterleaks (98% to 64%). On the real values it is behind (44% to 70%). This does not carry over to all credentials: passwords are 17% of them, and over all rows CredSweeper still leads on real values (F1 0.91 to 0.64) while flagging 0.8% of non-secrets against 7.5%.
+
+**Pattern-based tools are not immune.** Gitleaks and Betterleaks do not drop, but CredSweeper without its ML filter does, from 99% to 80%, because its rules also filter values by how they look.
 
 **It is not only trivial passwords.** A detector may be right to ignore `password`. But for real passwords that take more than 10^10 guesses, CredSweeper still falls from 99% to 78%, and for those between 10^6 and 10^10 from 99% to 43%. Dropping every password whose value the same files also label as a non-secret leaves 2,088 rows and a fall from 99% to 52%. Weighting every repository equally gives 97% to 40% ([robustness table](../results/creddata_tools/strata.md)).
+
+**The drop comes from the two lost properties and little else.** We group every true credential by whether its real value is guessable (under 10^8 guesses) and whether it repeats nearby ([table](../results/mechanism/mechanism.md)). For values that are neither, CredSweeper finds 6 points fewer with the real value. For guessable values it finds 61 to 68 points fewer. detect-secrets shows the same split (5 against 38 to 43).
 
 **Two causes, and they hit different methods.** For scorers that look at the string alone, repetition is irrelevant and lost guessability explains the whole drop (token efficiency: ROC-AUC 0.88 published, 0.88 consistent, 0.76 original). For a language model that scores a value given the code above it, repetition explains most of it (0.98 published, 0.74 consistent, 0.69 original): once a real key appears twice, the second copy is easy to predict. Scoring each value at its first occurrence recovers 0.88.
 

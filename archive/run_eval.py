@@ -1,7 +1,7 @@
 """Score a labeled candidate CSV and report metrics for LLM-DP vs baselines.
 
 Input columns: id, repo, category, label (0/1), candidate, prefix, closing.
-    python eval/run_eval.py data/synthetic.csv results/synthetic [--limit N] [--model M] [--cap 2.5]
+    python archive/run_eval.py data/synthetic.csv archive/results [--limit N] [--model M] [--cap 2.5]
 Writes <out>/features.csv (resumable) and <out>/metrics.md.
 """
 import argparse

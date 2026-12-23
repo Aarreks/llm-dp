@@ -65,7 +65,10 @@ def test_dp_matches_canonical_upper_bound():
     s = Scorer.__new__(Scorer)
     s.beam, s.top_k, s.batch = 64, 64, 16
     s.device = torch.device("cpu")
-    s.tok = tf.AutoTokenizer.from_pretrained("gpt2")
+    try:
+        s.tok = tf.AutoTokenizer.from_pretrained("gpt2")
+    except OSError:
+        pytest.skip("needs the GPT-2 tokenizer from Hugging Face")
     s.model = tf.GPT2LMHeadModel(tf.GPT2Config(n_layer=2, n_head=2, n_embd=32)).eval()
     s.model.model = s.model.transformer  # Scorer expects .model and .lm_head (Qwen/Llama layout)
     s.by_first = {}
@@ -80,9 +83,5 @@ def test_dp_matches_canonical_upper_bound():
     assert s.cost(prompt, target, closed=True).log10 <= dp + 1e-3  # overshoot only adds mass
 
 
-def test_slot_score_and_human_shape():
-    from llmdp_scan.slot import OTHER, SECRET, slot_score
-
-    assert slot_score([-1.0] * len(SECRET) + [-9.0] * len(OTHER)) > 0   # secret placeholders likelier
-    assert slot_score([-9.0] * len(SECRET) + [-1.0] * len(OTHER)) < 0
+def test_human_shape():
     assert is_human_shaped("Jksxj5763!") and not is_human_shaped("q8Zt2LmVx91KpR4w")

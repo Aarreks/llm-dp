@@ -44,8 +44,10 @@ def setup():
         sys.exit("Keep the private folder outside the repository.")
     os.makedirs(P, exist_ok=True)
     run("setup_creddata.py", P)
-    if not os.path.isdir(TREES["faithful"]):
-        run("creddata_trees.py", CD, os.path.join(P, "trees"))
+    trees = os.path.join(P, "trees")
+    if not os.path.isdir(trees):   # built under another name first, so an interrupted run is never mistaken for a finished one
+        run("creddata_trees.py", CD, trees + ".partial")
+        os.rename(trees + ".partial", trees)
     if not os.path.exists(WIN):
         run("windows.py", CD, WIN, *SPECS)
 

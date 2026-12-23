@@ -114,7 +114,8 @@ def main():
     a = ap.parse_args()
     torch.cuda.set_per_process_memory_fraction(0.8)   # reuse cached blocks; spilling to shared memory is 10x slower
     d = pd.read_pickle(a.windows)
-    if a.kind == "cbx":   # leave out the repositories the model was trained on
+    d = d[~d.repo.str.startswith("seen-")] if a.kind == "cbx" else d   # eval/issues.py marks the splits cbx was trained on
+    if a.kind == "cbx" and a.root:   # leave out the repositories the model was trained on
         snap = json.load(open(os.path.join(a.root, "snapshot.json"), encoding="utf-8"))
         used = {r["commit"] for r in csv.DictReader(open(os.path.join(a.model, "training_data_sources.csv"), encoding="utf-8"))}
         train = {f"{binascii.crc32(binascii.unhexlify(k)):08x}" for k in snap if k[:40] in used}
@@ -134,6 +135,7 @@ def main():
         res.append({"model": a.kind, "tree": t, "rows": len(d), "repos": d.repo.nunique(), "precision": p, "recall": r, "F1": f1,
                     "recall, passwords": fl[t][pw].mean(), "recall, other": fl[t][y & ~pw].mean(), "flagged non-secrets": fl[t][~y].mean()})
         print(f"{t}: F1 {f1:.3f} ({time.perf_counter() - t0:.0f}s)", flush=True)
+    np.savez(f"{a.windows}.{a.kind}.npz", id=d.id.to_numpy(str), **fl)   # per-row results, for eval/mechanism.py
     for x in res:
         for name, mask in (("recall", y), ("recall, passwords", pw)):
             lo, hi = bootstrap(d, y, fl["published"], fl[x["tree"]], mask)

@@ -2,7 +2,7 @@
 
 Adds the cheap baselines from eval/scorers.py (gibberish filter, Nostril, token efficiency, Gitleaks'
 generic rule). Times each method per candidate on this machine.
-    python eval/pareto.py data/synthetic.csv results/synthetic
+    python archive/pareto.py data/synthetic.csv archive/results
 """
 import os
 import sys
@@ -16,7 +16,7 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from eval.run_eval import metrics  # noqa: E402
+from archive.run_eval import metrics  # noqa: E402
 from eval.scorers import SCORERS  # noqa: E402
 from llmdp_scan.features import yes_no_prompt  # noqa: E402
 from llmdp_scan.stage0 import stage0  # noqa: E402

@@ -63,7 +63,11 @@ def main(root, dest):
             src = os.path.join(dirpath, name)
             rel = os.path.relpath(src, os.path.join(root, "data")).replace("\\", "/")
             repo, file_id = rel.split("/")[0], os.path.splitext(name)[0]
-            raw = open(src, "rb").read()
+            try:
+                raw = open(src, "rb").read()
+            except OSError:   # antivirus can block a file from a security-tool repository after it was written
+                stats["skipped (blocked by the system)"] += 1
+                continue
             targets = {v: os.path.join(dest, v, rel) for v in variants}
             for t in targets.values():
                 os.makedirs(os.path.dirname(t), exist_ok=True)

@@ -6,7 +6,6 @@ Also two robustness checks on the overall drop: every repository weighted equall
 The same rows are compared in every tree; the stratum comes from the original value (zxcvbn guesses), so a row
 stays in its stratum even where the published file shows gibberish. Aggregates only: no values are written.
 """
-import glob
 import json
 import os
 import sys

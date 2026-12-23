@@ -1,11 +1,9 @@
 """Main comparison on a labeled candidate CSV (e.g. CredData): every scorer, repo-disjoint splits.
 
-    python eval/compare.py data/creddata.csv results/creddata [--seeds 10] [--limit N] [--slot]
-                           [--same-rows-as DIR] [--tune-on DIR DATA]
+    python eval/compare.py data/creddata.csv results/creddata [--seeds 10] [--limit N] [--same-rows-as DIR]
 
 Each split puts half the repos in train and half in test. Thresholds and logistic regressions are fit on
-train only. --tune-on fits them on another scored copy of the same rows (e.g. CredData as published) and
-tests on this one. Writes <out>/scores.csv (cache), <out>/compare.md, <out>/compare_splits.csv.
+train only. Writes <out>/scores.csv (cache, not committed) and <out>/compare.md.
 """
 import argparse
 import os
@@ -40,7 +38,7 @@ def context_costs(sc, rows):
     return none, line, (time.perf_counter() - t0) / max(1, len(rows)) * 1000
 
 
-def score_all(df, path, slot=False):
+def score_all(df, path):
     if os.path.exists(path):
         cached = pd.read_csv(path)
         if set(df.id) <= set(cached.id):
@@ -59,7 +57,6 @@ def score_all(df, path, slot=False):
     out["word_like"] = [word_like(s) for s in df.candidate]
     ms["stage0+nostril"] = (time.perf_counter() - t) / len(rows) * 1000
     from llmdp_scan.dp import Scorer
-    from llmdp_scan.slot import SECRET, SlotScorer, _lse
     sc = Scorer(MODEL)
     items = [(p[-MAX_PREFIX_CHARS:], s + (c or "")) for p, s, c in rows]
     sub = items[:400]
@@ -67,48 +64,19 @@ def score_all(df, path, slot=False):
     t = time.perf_counter()
     sc.canonical_many(sub, batch=8)
     ms["llm"] = (time.perf_counter() - t) / len(sub) * 1000   # value score alone, batched
-    if not slot:
-        t, costs = time.perf_counter(), []
-        for i in range(0, len(items), 1000):
-            costs += sc.canonical_many(items[i:i + 1000], batch=8)
-            print(f"llm {len(costs)}/{len(items)} ({time.perf_counter() - t:.0f}s)", flush=True)
-        out["llm_cost"] = costs
-        out["llm_cost_none"], out["llm_cost_line"], ms["llm_line"] = context_costs(sc, rows)
-        out.to_csv(path, index=False)
-        pd.DataFrame([ms]).to_csv(path.replace(".csv", "_ms.csv"), index=False)
-        return df.merge(out, on="id"), ms
-    # One pass per candidate: prefix forward once, then the value and the slot placeholders off its KV cache.
-    sl = SlotScorer(sc)
-    part = path.replace(".csv", "_llm_partial.csv")
-    done = pd.read_csv(part) if os.path.exists(part) else pd.DataFrame(columns=["id"])
-    seen = set(done.id)
-    t, buf, n_new = time.perf_counter(), [], 0
-    for rid, (pre, tgt) in zip(df.id, items):
-        if rid in seen:
-            continue
-        slot, fam, ent, cost = sl.score(pre, tgt)
-        buf.append({"id": rid, "llm_cost": cost, "slot": slot, "slot_secret": _lse(fam[:len(SECRET)]),
-                    "slot_other": _lse(fam[len(SECRET):]), "slot_entropy": ent,
-                    **{f"fam{i}": round(v, 3) for i, v in enumerate(fam)}})
-        n_new += 1
-        if len(buf) == 500:
-            pd.DataFrame(buf).to_csv(part, mode="a", header=not os.path.exists(part), index=False)
-            buf = []
-            print(f"llm+slot {n_new} new ({time.perf_counter() - t:.0f}s)", flush=True)
-    if buf:
-        pd.DataFrame(buf).to_csv(part, mode="a", header=not os.path.exists(part), index=False)
-    if n_new:
-        ms["llm+slot"] = (time.perf_counter() - t) / n_new * 1000
-    out = out.merge(pd.read_csv(part), on="id")
+    t, costs = time.perf_counter(), []
+    for i in range(0, len(items), 1000):
+        costs += sc.canonical_many(items[i:i + 1000], batch=8)
+        print(f"llm {len(costs)}/{len(items)} ({time.perf_counter() - t:.0f}s)", flush=True)
+    out["llm_cost"] = costs
     out["llm_cost_none"], out["llm_cost_line"], ms["llm_line"] = context_costs(sc, rows)
-    print(f"llm: {ms['llm']:.2f} ms; llm+slot: {ms.get('llm+slot', float('nan')):.1f} ms", flush=True)
     out.to_csv(path, index=False)
     pd.DataFrame([ms]).to_csv(path.replace(".csv", "_ms.csv"), index=False)
     return df.merge(out, on="id"), ms
 
 
-SLOT_KW = r"(?i)(key|secret|token|pass|pwd|auth|cred|api|private|bearer)"
-NOT_SLOT_KW = r"(?i)(hash|sha\d*|md5|checksum|digest|integrity|commit|uuid|guid|\bid\b|_id\b|nonce|salt|version)"
+CRED_KW = r"(?i)(key|secret|token|pass|pwd|auth|cred|api|private|bearer)"
+OTHER_KW = r"(?i)(hash|sha\d*|md5|checksum|digest|integrity|commit|uuid|guid|\bid\b|_id\b|nonce|salt|version)"
 GITLEAKS = "Gitleaks generic-api-key"
 TOKEFF = "token efficiency + word filter"
 LLM_NONE = "LLM guesses, no context"
@@ -118,8 +86,6 @@ PER_CHAR = "LLM randomness, 20 lines (cost per char / random)"
 SHIPPED = "llmdp-scan as shipped (Stage 0 + guesses AND randomness, fixed thresholds)"
 KW_LR = "logreg: name keywords + token eff + entropy (no LLM)"
 VAL_LR = "logreg: same + LLM scores"
-SLOT = "slot only (value-blind LLM)"
-ALL_LR = "logreg: same + LLM scores + slot"
 
 
 def fixed_methods(d):
@@ -138,7 +104,6 @@ def fixed_methods(d):
         LLM_FULL: total,
         PER_CHAR: (d.llm_cost / (n * d.candidate.map(max_cost_per_char))).to_numpy(),
         SHIPPED: np.where(s0 == "flag", BIG, np.where(s0 == "skip", -BIG, [combine(g, t) for g, t in zip(total, d.candidate)])),
-        **({SLOT: d.slot.to_numpy()} if "slot" in d else {}),
     }
 
 
@@ -148,15 +113,11 @@ def features(d):
     kw = pd.DataFrame({
         "token_eff": d.token_eff_cl100k, "entropy": d.entropy, "log_len": np.log(n),
         "word_like": d.word_like.astype(float), "s0_flag": (d.s0 == "flag").astype(float),
-        "s0_skip": (d.s0 == "skip").astype(float), "slot_kw": line.str.contains(SLOT_KW).astype(float),
-        "not_slot_kw": line.str.contains(NOT_SLOT_KW).astype(float)})
+        "s0_skip": (d.s0 == "skip").astype(float), "cred_kw": line.str.contains(CRED_KW).astype(float),
+        "other_kw": line.str.contains(OTHER_KW).astype(float)})
     llm_raw = d.llm_cost / n
     val = kw.assign(llm_raw=llm_raw, llm_norm=llm_raw / d.candidate.map(max_cost_per_char), llm_total=d.llm_cost)
-    out = {KW_LR: kw.to_numpy(), VAL_LR: val.to_numpy()}
-    if "slot" in d:
-        out[ALL_LR] = val.assign(slot=d.slot, slot_secret=d.slot_secret, slot_other=d.slot_other,
-                                 slot_entropy=d.slot_entropy).to_numpy()
-    return out
+    return {KW_LR: kw.to_numpy(), VAL_LR: val.to_numpy()}
 
 
 def tune(y, s, native=None):
@@ -188,7 +149,7 @@ def bootstrap_gap(d, y, a, b, n=300):
     return np.quantile(gaps, [0.5, 0.025, 0.975])
 
 
-def load(data, out, limit=None, ids=None, slot=False):
+def load(data, out, limit=None, ids=None):
     df = pd.read_csv(data, keep_default_na=False)
     n0 = len(df)
     df = df[df.candidate.str.len().between(1, MAX_LEN)]
@@ -197,7 +158,7 @@ def load(data, out, limit=None, ids=None, slot=False):
         df = df[df.id.isin(ids)]
     if limit:
         df = df.sample(n=min(limit, len(df)), random_state=0)
-    d, ms = score_all(df, os.path.join(out, "scores.csv"), slot)
+    d, ms = score_all(df, os.path.join(out, "scores.csv"))
     d["s0"] = d.s0.fillna("")
     return d.sort_values("id").reset_index(drop=True), ms, too_long
 
@@ -208,24 +169,18 @@ def main():
     ap.add_argument("out")
     ap.add_argument("--seeds", type=int, default=10)
     ap.add_argument("--limit", type=int)
-    ap.add_argument("--tune-on", nargs=2, metavar=("DIR", "DATA"))
     ap.add_argument("--same-rows-as", metavar="DIR", help="use the rows already scored in DIR")
-    ap.add_argument("--slot", action="store_true", help="also run value-blind slot typing (7x slower)")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     ids = set(pd.read_csv(os.path.join(a.same_rows_as, "scores.csv"), usecols=["id"]).id) if a.same_rows_as else None
-    d, ms, dropped = load(a.data, a.out, a.limit, ids, a.slot)
-    dt = load(a.tune_on[1], a.tune_on[0], ids=set(d.id))[0] if a.tune_on else d   # rows used for fitting
-    assert (d.id == dt.id).all()
+    d, ms, dropped = load(a.data, a.out, a.limit, ids)
     y = d.label.astype(int).to_numpy().astype(bool)
-    M, Mt, X, Xt = fixed_methods(d), fixed_methods(dt), features(d), features(dt)
+    M, X = fixed_methods(d), features(d)
     cheap = ms["token_eff_cl100k"] + ms["stage0+nostril"]
-    slot_ms = ms.get("llm+slot", float("nan"))
     cost = {GITLEAKS: ms["gitleaks_generic"], "Shannon entropy": ms["entropy"],
             "token efficiency (cl100k)": ms["token_eff_cl100k"], TOKEFF: cheap,
             "number of tokens (cl100k)": ms["token_eff_cl100k"], LLM_NONE: ms["llm_line"], LLM_LINE: ms["llm_line"],
-            LLM_FULL: ms["llm"], SHIPPED: ms["llm"], PER_CHAR: ms["llm"], KW_LR: cheap, VAL_LR: cheap + ms["llm"],
-            SLOT: slot_ms, ALL_LR: cheap + slot_ms}
+            LLM_FULL: ms["llm"], SHIPPED: ms["llm"], PER_CHAR: ms["llm"], KW_LR: cheap, VAL_LR: cheap + ms["llm"]}
     names = list(M) + list(X)
     human = d.candidate.map(is_human_shaped).to_numpy() & y   # the class mask survives CredData's scrambling
     native = {GITLEAKS: 3.5, SHIPPED: THRESHOLD}
@@ -238,11 +193,11 @@ def main():
         te = ~tr
         for k in names:
             if k in X:   # logistic regression fit on the train half
-                m = make_pipeline(StandardScaler(), LogisticRegression(max_iter=2000)).fit(Xt[k][tr], y[tr])
-                st, s = m.decision_function(Xt[k]), m.decision_function(X[k])
+                m = make_pipeline(StandardScaler(), LogisticRegression(max_iter=2000)).fit(X[k][tr], y[tr])
+                s = m.decision_function(X[k])
             else:
-                st, s = Mt[k], M[k]
-            t, t95 = tune(y[tr], st[tr], native=native.get(k))
+                s = M[k]
+            t, t95 = tune(y[tr], s[tr], native=native.get(k))
             row = {"method": k, "seed": seed, **evaluate(y[te], s[te], t, t95)}
             for cat in ("Password", "Key"):
                 row[f"recall {cat}"] = (s[te & y & (cats == cat)] >= t).mean()
@@ -268,11 +223,10 @@ def main():
             if mask.sum() >= 20:
                 pc.append({"category": cat, "label": "secret (recall)" if lab else "non-secret (flag rate)",
                            "n": int(mask.sum()), **{k: f"{flags0[k][mask].mean():.2f}" for k in show}})
-    stem = "compare_tuned_on_published" if a.tune_on else "compare"
-    with open(os.path.join(a.out, stem + ".md"), "w", encoding="utf-8") as f:
+    with open(os.path.join(a.out, "compare.md"), "w", encoding="utf-8") as f:
         f.write(f"# {os.path.basename(a.data)}: {len(d)} candidates ({y.mean():.1%} secrets), {d.repo.nunique()} repos\n\n")
         f.write(f"Mean ± std over {a.seeds} splits with train and test repos disjoint. Thresholds and regressions are fit "
-                f"on the train half{' of ' + a.tune_on[0] if a.tune_on else ''} for F1; Gitleaks and the shipped scanner use "
+                f"on the train half for F1; Gitleaks and the shipped scanner use "
                 f"their fixed thresholds. LLM guesses = -log10 P(value | context) under {MODEL}. precision@6% reweights to "
                 f"a 6% positive rate. Human-shaped = true credentials whose class mask looks like Word, Word123 or "
                 f"word-word ({human.sum()} of {y.sum()}). {dropped} values longer than {MAX_LEN} chars were dropped.\n\n")
@@ -280,8 +234,7 @@ def main():
                 f"{gap[0]:+.3f} (95% interval {gap[1]:+.3f} to {gap[2]:+.3f}).\n\n")
         f.write(table.to_markdown() + "\n\n## Recall by slice\n\n" + extra.to_markdown())
         f.write("\n\n## Per category (split 0, test half)\n\n" + pd.DataFrame(pc).to_markdown(index=False) + "\n")
-    r.to_csv(os.path.join(a.out, stem + "_splits.csv"), index=False)
-    print(open(os.path.join(a.out, stem + ".md"), encoding="utf-8").read())
+    print(open(os.path.join(a.out, "compare.md"), encoding="utf-8").read())
 
 
 if __name__ == "__main__":

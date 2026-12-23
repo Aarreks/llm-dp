@@ -10,7 +10,8 @@ We put the original values back, from the source commits CredData itself downloa
 
 ![Password recall by detector](results/creddata_tools/detectors.png)
 
-- **Learned and randomness-based detectors drop sharply. Pattern-based ones do not.** The ranking changes: CredSweeper leads Betterleaks 98% to 64% on the benchmark and trails it 44% to 70% on real passwords.
+- **Detectors that learn from data or measure randomness drop sharply on real passwords.** Gitleaks and Betterleaks do not. CredSweeper goes from well ahead of Betterleaks (98% to 64%) to behind it (44% to 70%).
+- **This is about passwords, 17% of the true credentials.** Over all credentials CredSweeper still wins easily on real values (F1 0.91 to 0.64), with far fewer false alarms (0.8% to 7.5% of non-secrets).
 - **It is not just trivial passwords**, one large repository, or bad labels ([checks](results/creddata_tools/strata.md)).
 - **There are two causes.** Real words become random strings, which flatters anything that looks at the value. Copies of one value stop matching, which flatters models that read context ([breakdown](results/creddata_variants/variants.md)).
 - **It also mis-trains detectors.** The same model finds 21% of real passwords when trained on the published data and 64% when trained on real values, at equal false alarms ([training](results/creddata_train/ettin-encoder-17m.md)).
@@ -27,9 +28,9 @@ We put the original values back, from the source commits CredData itself downloa
 | Token efficiency + word filter ([Rice, 2026](https://lookingatcomputer.substack.com/p/rare-not-random)) | 0.72 | 0.76 |
 | llmdp-scan | 0.78 | 0.85 |
 
-It ranks candidates better than string-only scores (ROC-AUC gap +0.11, 95% interval +0.04 to +0.16), but finds only 42% of real passwords. [Surprise Masking](https://arxiv.org/abs/2610.22988) (OpenAI, October 2026) proposed likelihood-based filtering first.
+With cutoffs tuned on other repositories instead, F1 stays the same (0.80 for both on the same splits). It ranks candidates better than string-only scores (ROC-AUC gap +0.11, 95% interval +0.04 to +0.16), but finds only 42% of real passwords. [Surprise Masking](https://arxiv.org/abs/2610.22988) (OpenAI, October 2026) proposed likelihood-based filtering first.
 
-What did not help: summing over tokenizations (the original idea in [SPEC.md](SPEC.md)), word filters, judging the position without the value ([slot.py](llmdp_scan/slot.py)), and asking the model "is this a secret?".
+What did not help: summing over tokenizations ([the original idea](archive)), word filters, judging the position without looking at the value, and asking the model "is this a secret?".
 
 ### How it decides ([router.py](llmdp_scan/router.py))
 
@@ -79,9 +80,10 @@ To run new experiments, build the data once with `python reproduce.py setup`. `p
 paper/        draft
 reproduce.py  runs every experiment
 eval/         creddata_trees.py + obfuscate.py (the four versions)  tools.py  strata.py  neural.py  train.py
-              compare.py  variants.py  characterize.py (string and LLM scorers)  make_synthetic.py  run_eval.py  pareto.py
+              compare.py  variants.py  characterize.py (string and LLM scorers)
 llmdp_scan/   router.py (decision)  dp.py (LLM scoring)  stage0.py  extract.py  cli.py
 results/      one folder per experiment
+archive/      the original scanner project, not maintained
 ```
 
 ## Open
