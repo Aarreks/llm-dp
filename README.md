@@ -10,7 +10,8 @@ We put the original values back, from the source commits CredData itself downloa
 
 ![Password recall by detector](results/creddata_tools/detectors.png)
 
-- **Learned and randomness-based detectors drop sharply. Pattern-based ones do not.** The ranking changes: CredSweeper leads Betterleaks 98% to 64% on the benchmark and trails it 44% to 70% on real passwords.
+- **Learned and randomness-based detectors drop sharply on passwords.** Gitleaks and Betterleaks, which rely on patterns, do not; CredSweeper's rules without its ML filter drop from 99% to 80%.
+- **The password ranking changes, the overall one does not.** CredSweeper leads Betterleaks 98% to 64% on the benchmark and trails it 44% to 70% on real passwords. Over all labeled rows with real values it still leads (F1 0.905 to 0.642) and flags fewer non-secrets (0.8% to 7.5%), on rows that come from its own rules.
 - **It is not just trivial passwords**, one large repository, or bad labels ([checks](results/creddata_tools/strata.md)).
 - **There are two causes.** Real words become random strings, which flatters anything that looks at the value. Copies of one value stop matching, which flatters models that read context ([breakdown](results/creddata_variants/variants.md)).
 - **It also mis-trains detectors.** The same model finds 21% of real passwords when trained on the published data and 64% when trained on real values, at equal false alarms ([training](results/creddata_train/ettin-encoder-17m.md)).
