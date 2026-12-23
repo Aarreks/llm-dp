@@ -16,6 +16,7 @@ ROC-AUC gap, shipped scanner minus token efficiency + word filter, all rows, rep
 | LLM guesses, 20 lines of context                                           | 0.812 ± 0.054 | 0.726 ± 0.092 | 0.764 ± 0.066 | 0.839 ± 0.046 | 0.834 ± 0.064 | 0.732 ± 0.061 | 0.246 ± 0.064  |    18.112 |
 | LLM randomness, 20 lines (cost per char / random)                          | 0.658 ± 0.071 | 0.868 ± 0.056 | 0.748 ± 0.061 | 0.781 ± 0.067 | 0.652 ± 0.097 | 0.562 ± 0.114 | 0.123 ± 0.024  |    18.112 |
 | llmdp-scan as shipped (Stage 0 + guesses AND randomness, fixed thresholds) | 0.804 ± 0.061 | 0.762 ± 0.070 | 0.782 ± 0.065 | 0.853 ± 0.049 | 0.846 ± 0.062 | 0.694 ± 0.218 | 0.237 ± 0.047  |    18.112 |
+| llmdp-scan with both cutoffs tuned on the train half                       | 0.837 ± 0.039 | 0.725 ± 0.096 | 0.775 ± 0.067 | 0.800 ± 0.043 | 0.736 ± 0.072 | 1.000 ± 0.000 | 0.275 ± 0.046  |    18.112 |
 | logreg: name keywords + token eff + entropy (no LLM)                       | 0.623 ± 0.113 | 0.689 ± 0.110 | 0.645 ± 0.068 | 0.710 ± 0.042 | 0.692 ± 0.064 | 0.845 ± 0.060 | 0.113 ± 0.044  |     0.026 |
 | logreg: same + LLM scores                                                  | 0.788 ± 0.056 | 0.718 ± 0.108 | 0.746 ± 0.056 | 0.845 ± 0.039 | 0.835 ± 0.055 | 0.621 ± 0.166 | 0.219 ± 0.062  |    18.138 |
 
@@ -33,6 +34,7 @@ ROC-AUC gap, shipped scanner minus token efficiency + word filter, all rows, rep
 | LLM guesses, 20 lines of context                                           | 0.726 ± 0.092 | 0.240 ± 0.060     | 0.900 ± 0.063 | 0.139 ± 0.050                    |
 | LLM randomness, 20 lines (cost per char / random)                          | 0.868 ± 0.056 | 0.771 ± 0.089     | 0.907 ± 0.061 | 0.687 ± 0.102                    |
 | llmdp-scan as shipped (Stage 0 + guesses AND randomness, fixed thresholds) | 0.762 ± 0.070 | 0.418 ± 0.025     | 0.898 ± 0.063 | 0.303 ± 0.034                    |
+| llmdp-scan with both cutoffs tuned on the train half                       | 0.725 ± 0.096 | 0.282 ± 0.070     | 0.894 ± 0.067 | 0.173 ± 0.061                    |
 | logreg: name keywords + token eff + entropy (no LLM)                       | 0.689 ± 0.110 | 0.250 ± 0.158     | 0.855 ± 0.098 | 0.136 ± 0.167                    |
 | logreg: same + LLM scores                                                  | 0.718 ± 0.108 | 0.272 ± 0.113     | 0.893 ± 0.067 | 0.172 ± 0.112                    |
 

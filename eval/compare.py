@@ -84,6 +84,7 @@ LLM_LINE = "LLM guesses, own line as context"
 LLM_FULL = "LLM guesses, 20 lines of context"
 PER_CHAR = "LLM randomness, 20 lines (cost per char / random)"
 SHIPPED = "llmdp-scan as shipped (Stage 0 + guesses AND randomness, fixed thresholds)"
+TUNED = "llmdp-scan with both cutoffs tuned on the train half"
 KW_LR = "logreg: name keywords + token eff + entropy (no LLM)"
 VAL_LR = "logreg: same + LLM scores"
 
@@ -180,10 +181,14 @@ def main():
     cost = {GITLEAKS: ms["gitleaks_generic"], "Shannon entropy": ms["entropy"],
             "token efficiency (cl100k)": ms["token_eff_cl100k"], TOKEFF: cheap,
             "number of tokens (cl100k)": ms["token_eff_cl100k"], LLM_NONE: ms["llm_line"], LLM_LINE: ms["llm_line"],
-            LLM_FULL: ms["llm"], SHIPPED: ms["llm"], PER_CHAR: ms["llm"], KW_LR: cheap, VAL_LR: cheap + ms["llm"]}
-    names = list(M) + list(X)
+            LLM_FULL: ms["llm"], SHIPPED: ms["llm"], TUNED: ms["llm"], PER_CHAR: ms["llm"], KW_LR: cheap, VAL_LR: cheap + ms["llm"]}
+    # The shipped cutoffs were chosen on this data. As a check, pick both on the train half only.
+    s0, guesses = d.s0.to_numpy(), M[LLM_FULL]
+    grid = {(g, r): (s0 == "flag") | ((s0 != "skip") & (guesses >= g) & (M[PER_CHAR] >= r))
+            for g in (4, 6, 8, 10, 12, 14, 16) for r in (0.2, 0.3, 0.4, 0.5, 0.6, 0.7)}
+    names = [*M, TUNED, *X]
     human = d.candidate.map(is_human_shaped).to_numpy() & y   # the class mask survives CredData's scrambling
-    native = {GITLEAKS: 3.5, SHIPPED: THRESHOLD}
+    native = {GITLEAKS: 3.5, SHIPPED: THRESHOLD, TUNED: 0.5}
     cats = d.category.str.split(":").str[0].to_numpy()
     repos = d.repo.unique()
     res, flags0, te0 = [], {}, None
@@ -195,6 +200,9 @@ def main():
             if k in X:   # logistic regression fit on the train half
                 m = make_pipeline(StandardScaler(), LogisticRegression(max_iter=2000)).fit(X[k][tr], y[tr])
                 s = m.decision_function(X[k])
+            elif k == TUNED:
+                f1 = lambda f: 2 * (f & y & tr).sum() / ((f & tr).sum() + (y & tr).sum())
+                s = max(grid.values(), key=f1).astype(float)
             else:
                 s = M[k]
             t, t95 = tune(y[tr], s[tr], native=native.get(k))
