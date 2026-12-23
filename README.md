@@ -58,37 +58,26 @@ Pre-commit (`.pre-commit-config.yaml` in the target repo):
   hooks: [{id: llmdp-scan}]
 ```
 
-## Reproduce
+## Work on it
 
 ```sh
-# 1. Clone CredData, run its download_data.py, keep its tmp/ folder. Then build the four versions.
-#    Everything under /private holds real credentials that are public on GitHub: keep it out of any
-#    repository, never test whether a value works, publish aggregate numbers only.
-python eval/creddata_trees.py path/to/CredData /private/trees
-V="published=path/to/CredData/data consistent=/private/trees/consistent faithful=/private/trees/faithful original=/private/trees/original"
-
-# 2. Off-the-shelf scanners (needs gitleaks, betterleaks, detect-secrets, credsweeper)
-python eval/tools.py path/to/CredData /private/reports $V --table results/creddata_tools
-python eval/strata.py path/to/CredData /private/reports results/creddata_tools $V
-
-# 3. Neural detectors and the training experiment
-python eval/windows.py path/to/CredData /private/windows.pkl $V
-python eval/neural.py cbx path/to/cbx-secrets-detector-17M /private/windows.pkl results/creddata_neural --root path/to/CredData
-python eval/neural.py opf path/to/privacy-filter /private/windows.pkl results/creddata_neural --n 5000
-python eval/train.py /private/windows.pkl results/creddata_train /private/preds
-python eval/figure_detectors.py results
-
-# 4. String and LLM scorers: candidate CSVs, then scores, then the comparison across versions
-python eval/creddata.py path/to/CredData data/creddata.csv
-python eval/creddata.py path/to/CredData /private/original.csv --tree /private/trees/original --ids-from data/creddata.csv   # add --first for first occurrences
-python eval/compare.py /private/original.csv results/creddata_original
-python eval/variants.py results/creddata_variants published=data/creddata.csv:results/creddata original=/private/original.csv:results/creddata_original
+git clone https://github.com/Aarreks/llm-dp && cd llm-dp
+python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
+pip install -e ".[eval]"
+pytest tests
 ```
+
+That is enough to edit the paper and read the results, which are all in `results/`. With Claude Code, run `claude` in this folder: [CLAUDE.md](CLAUDE.md) has the rules and the open tasks.
+
+To run new experiments, build the data once with `python reproduce.py setup`. `python reproduce.py` lists the other steps and what each needs (some need an NVIDIA GPU). Scanners are separate installs: [Gitleaks](https://github.com/gitleaks/gitleaks), [Betterleaks](https://github.com/betterleaks/betterleaks), and `pip install credsweeper`; missing ones are skipped.
+
+**The data holds real credentials** that are public on GitHub. It stays in `~/creddata-private`, outside the repository. Never commit it or test whether a credential works. Run `python eval/check_private.py` before each push.
 
 ## Layout
 
 ```
 paper/        draft
+reproduce.py  runs every experiment
 eval/         creddata_trees.py + obfuscate.py (the four versions)  tools.py  strata.py  neural.py  train.py
               compare.py  variants.py  characterize.py (string and LLM scorers)  make_synthetic.py  run_eval.py  pareto.py
 llmdp_scan/   router.py (decision)  dp.py (LLM scoring)  stage0.py  extract.py  cli.py

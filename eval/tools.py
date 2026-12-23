@@ -12,6 +12,7 @@ import csv
 import glob
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -21,12 +22,19 @@ from concurrent.futures import ProcessPoolExecutor
 import numpy as np
 import pandas as pd
 
-GO_BIN = os.path.join(os.path.expanduser("~"), "go", "bin")
+
+
+def find(binary):
+    """On PATH, or where `go install` puts it."""
+    path = shutil.which(binary) or shutil.which(binary, path=os.path.join(os.path.expanduser("~"), "go", "bin"))
+    if not path:
+        raise FileNotFoundError(f"{binary} is not installed")
+    return path
 
 
 def _leaks(binary):
     def run(tree, report):
-        subprocess.run([os.path.join(GO_BIN, binary), "dir", ".", "-f", "json", "-r", report, "--exit-code", "0",
+        subprocess.run([find(binary), "dir", ".", "-f", "json", "-r", report, "--exit-code", "0",
                         "--no-banner", "--redact", "-l", "error"], cwd=tree, check=True, capture_output=True)
         return [(f["File"].replace("\\", "/").lstrip("./"), f["StartLine"], f["EndLine"], f["RuleID"])
                 for f in json.load(open(report, encoding="utf-8"))]
@@ -50,7 +58,7 @@ def _credsweeper(*extra):
     return run
 
 
-TOOLS = {"Gitleaks 8.30": _leaks("gitleaks.exe"), "Betterleaks": _leaks("betterleaks.exe"),
+TOOLS = {"Gitleaks 8.30": _leaks("gitleaks"), "Betterleaks": _leaks("betterleaks"),
          "detect-secrets": detect_secrets, "CredSweeper 1.21 (rules + ML)": _credsweeper(),
          "CredSweeper 1.21 (rules only)": _credsweeper("--ml_threshold", "0")}
 
@@ -124,6 +132,9 @@ def main(root, reports, *args):
             t = time.perf_counter()
             try:
                 found = run(os.path.abspath(tree), os.path.abspath(norm.replace(".findings.json", ".raw.json")))
+            except FileNotFoundError as e:
+                print(f"{tool} skipped: {e}", flush=True)
+                continue
             except subprocess.CalledProcessError as e:
                 print(f"{tool} on {name} FAILED: {(e.stderr or b'')[-400:]}", flush=True)
                 continue
