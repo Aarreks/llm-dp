@@ -12,7 +12,7 @@ We put the original values back, from the source commits CredData itself downloa
 
 - **Detectors that learn from data or measure randomness drop sharply on real passwords.** Gitleaks and Betterleaks do not. CredSweeper goes from well ahead of Betterleaks (98% to 64%) to behind it (44% to 70%).
 - **This is about passwords, 17% of the true credentials.** Over all credentials CredSweeper still wins easily on real values (F1 0.91 to 0.64), with far fewer false alarms (0.8% to 7.5% of non-secrets).
-- **It only affects secrets people choose or reuse.** On a [second benchmark](results/issues/tools.md) whose secrets are mostly random keys, the same scramble inflates nothing except passwords. Secret by secret, the change comes almost entirely from guessable values ([mechanism](results/mechanism/mechanism.md)).
+- **It only affects secrets people choose or reuse.** On a [second benchmark](results/issues/tools.md) whose secrets are mostly random keys, the same scramble inflates little except passwords. Secret by secret, the change comes almost entirely from guessable values ([mechanism](results/mechanism/mechanism.md)).
 - **It is not just trivial passwords**, one large repository, or bad labels ([checks](results/creddata_tools/strata.md)).
 - **There are two causes.** Real words become random strings, which flatters anything that looks at the value. Copies of one value stop matching, which flatters models that read context ([breakdown](results/creddata_scorers/variants.md)).
 - **It also mis-trains detectors.** The same model finds 21% of real passwords when trained on the published data and 64% when trained on real values, at equal false alarms ([training](results/creddata_train/ettin-encoder-17m.md)).
