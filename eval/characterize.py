@@ -1,6 +1,6 @@
 """What true credentials look like under each way of writing them.
 
-    python eval/characterize.py results/creddata_variants published=data/creddata.csv original=/private/original.csv ...
+    python eval/characterize.py results/creddata_scorers published=data/creddata.csv original=/private/original.csv ...
 """
 import os
 import sys

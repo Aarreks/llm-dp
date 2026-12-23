@@ -1,7 +1,7 @@
 """How do scores change with the way true credentials are written? Same rows, same labels, different text.
 
-    python eval/variants.py results/creddata_variants published=data/creddata.csv:results/creddata \
-        consistent=/private/consistent.csv:results/creddata_consistent ... original=/private/original.csv:results/creddata_original
+    python eval/variants.py results/creddata_scorers published=data/creddata.csv:/private/scorers/creddata \
+        consistent=/private/consistent.csv:/private/scorers/creddata_consistent ...
 
 Each variant must already be scored by compare.py. Thresholds are tuned on the FIRST variant (the published
 benchmark) and applied to all, which is what calibrating a scanner on the benchmark does. Variants named

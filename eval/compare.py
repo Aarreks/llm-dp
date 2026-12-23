@@ -1,6 +1,6 @@
 """Main comparison on a labeled candidate CSV (e.g. CredData): every scorer, repo-disjoint splits.
 
-    python eval/compare.py data/creddata.csv results/creddata [--seeds 10] [--limit N] [--same-rows-as DIR]
+    python eval/compare.py data/creddata.csv /private/scorers/creddata [--seeds 10] [--limit N] [--same-rows-as DIR]
 
 Each split puts half the repos in train and half in test. Thresholds and logistic regressions are fit on
 train only. Writes <out>/scores.csv (cache, not committed) and <out>/compare.md.

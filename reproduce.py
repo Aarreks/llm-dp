@@ -1,4 +1,4 @@
-"""Rebuild the paper's results.   python reproduce.py setup | scanners | neural | train | scorers | figure
+"""Rebuild the paper's results.   python reproduce.py <step>
 
 Private data (real credentials that are public on GitHub) goes to ~/creddata-private, or $CREDDATA_PRIVATE. Never commit it.
 Finished work is reused, so any step can be rerun.
@@ -7,17 +7,22 @@ Finished work is reused, so any step can be rerun.
   scanners  Gitleaks, Betterleaks, detect-secrets, CredSweeper       CPU, about 15 min per version
   neural    cbx-secrets-detector and OpenAI Privacy Filter           NVIDIA GPU, about 15 min, downloads 3 GB
   train     fine-tune on each version, test on each                  NVIDIA GPU, about 40 min
+  issues    second benchmark: download, build, run the scanners        CPU, about 25 min
+  mechanism which secrets the change comes from, on both benchmarks  1 min, after scanners, issues and neural
   scorers   token efficiency, entropy, LLM likelihood                NVIDIA GPU, about 15 min per version
   figure    redraw the main figure from results/                     seconds
 """
 import importlib.util
 import os
+import shutil
 import subprocess
 import sys
+import urllib.request
+import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 P = os.path.abspath(os.path.expanduser(os.environ.get("CREDDATA_PRIVATE", "~/creddata-private")))
-CD, WIN = os.path.join(P, "CredData"), os.path.join(P, "windows.pkl")
+CD, WIN, ISSUES = os.path.join(P, "CredData"), os.path.join(P, "windows.pkl"), os.path.join(P, "issues", "windows.pkl")
 TREES = {"published": os.path.join(CD, "data"), **{t: os.path.join(P, "trees", t) for t in ("consistent", "faithful", "original")}}
 SPECS = [f"{k}={v}" for k, v in TREES.items()]
 ENV = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONWARNINGS="ignore")
@@ -75,12 +80,43 @@ def neural():
         path = snapshot_download(name, revision=revision, local_dir=os.path.join(P, "models", kind), allow_patterns=only,
                                  ignore_patterns=["onnx/*", "original/*"])
         run("neural.py", kind, path, WIN, "results/creddata_neural", *(["--root", CD] if kind == "cbx" else ["--n", "5000"]))
+        if os.path.exists(ISSUES):
+            run("neural.py", kind, path, ISSUES, "results/issues", *([] if kind == "cbx" else ["--n", "4000"]))
 
 
 def train():
     need(WIN, "setup")
     need_gpu()
     run("train.py", WIN, "results/creddata_train", os.path.join(P, "preds"))
+
+
+def issues():
+    need(CD, "setup")
+    root = os.path.join(P, "issues")
+    os.makedirs(root, exist_ok=True)
+    if not os.path.exists(os.path.join(root, "windows.pkl")):
+        if not os.path.exists(os.path.join(root, "main_data.csv")):
+            zipped = os.path.join(root, "data.zip")
+            urllib.request.urlretrieve("https://zenodo.org/api/records/19622962/files/Secret-Leak-Detection-Issue-Report.zip/content", zipped)
+            with zipfile.ZipFile(zipped) as z:
+                for name in ("main_data.csv", "train.csv", "val.csv"):
+                    with z.open(f"Secret-Leak-Detection-Issue-Report/Data/{name}") as src, open(os.path.join(root, name), "wb") as dst:
+                        shutil.copyfileobj(src, dst)
+            os.remove(zipped)
+        run("issues.py", os.path.join(root, "main_data.csv"), CD, root, "--train", os.path.join(root, "train.csv"), os.path.join(root, "val.csv"))
+        run("windows.py", root, os.path.join(root, "windows.pkl"), *issue_trees())
+    run("tools.py", root, os.path.join(root, "reports"), *issue_trees(), "--table", "results/issues")
+
+
+def issue_trees():
+    return [f"{t}={os.path.join(P, 'issues', 'trees', t)}" for t in TREES]
+
+
+def mechanism():
+    root = os.path.join(P, "issues")
+    need(os.path.join(P, "reports"), "scanners")
+    need(os.path.join(root, "reports"), "issues")
+    run("mechanism.py", "results/mechanism", f"CredData={CD},{P}", f"Issue reports={root},{root}")
 
 
 def scorers():
@@ -96,11 +132,14 @@ def scorers():
         path = pub if extra is None else os.path.join(P, out + ".csv")
         if not os.path.exists(os.path.join(HERE, path)):
             run("creddata.py", CD, path, "--tree", TREES[name.split(",")[0]], "--ids-from", pub, *extra)
-        run("compare.py", path, f"results/{out}", *([] if name == "original" else ["--same-rows-as", "results/creddata_original"]))
-        specs.append((name, f"{name}={path}:results/{out}"))
+        run("compare.py", path, os.path.join(P, "scorers", out),
+            *([] if name == "original" else ["--same-rows-as", os.path.join(P, "scorers", "creddata_original")]))
+        specs.append((name, f"{name}={path}:{os.path.join(P, 'scorers', out)}"))
     order = [j[0] for j in jobs]
     specs = [s for _, s in sorted(specs, key=lambda x: order.index(x[0]))]
-    run("variants.py", "results/creddata_variants", *specs)
+    run("variants.py", "results/creddata_scorers", *specs)
+    for out, short in (("creddata", "published"), ("creddata_original_first", "real")):
+        shutil.copy(os.path.join(P, "scorers", out, "compare.md"), os.path.join(HERE, "results", "creddata_scorers", f"compare_{short}.md"))
 
 
 def figure():
@@ -108,7 +147,7 @@ def figure():
 
 
 if __name__ == "__main__":
-    steps = {f.__name__: f for f in (setup, scanners, neural, train, scorers, figure)}
+    steps = {f.__name__: f for f in (setup, scanners, issues, neural, train, mechanism, scorers, figure)}
     if len(sys.argv) != 2 or sys.argv[1] not in steps:
         sys.exit(__doc__)
     steps[sys.argv[1]]()
