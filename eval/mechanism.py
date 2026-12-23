@@ -79,12 +79,13 @@ def main(dest, *specs):
     r.to_csv(os.path.join(dest, "mechanism.csv"), index=False)
     r["cell"] = [f"{c:+.0%} [{a:+.0%}, {b:+.0%}]" for c, a, b in zip(r.change, r["95% low"], r["95% high"])]
     md = ["# Change in recall when secrets get their real values back, by kind of secret\n\nIntervals resample repositories. "
-          "Guessable: under 10^8 guesses (zxcvbn). Repeated: another copy in the 1,300 characters around it."]
+          "Guessable: under 10^8 guesses (zxcvbn). Repeated: another copy in the 1,300 characters around it. The neural models ran on "
+          "samples, so their n is smaller; cells with under 30 rows are left out."]
     for data, x in r.groupby("benchmark", sort=False):
         n = x.groupby("real value is", sort=False).n.max()
         t = x.pivot(index="detector", columns="real value is", values="cell")
         t = t[[g for g, _, _ in GROUPS if g in t]].rename(columns=lambda c: f"{c} (n = {n[c]})")
-        md.append(f"## {data}\n\n{t.loc[[d for d in [*NEURAL.values(), *TOOLS.values()] if d in t.index]].to_markdown()}")
+        md.append(f"## {data}\n\n{t.loc[[d for d in [*NEURAL.values(), *TOOLS.values()] if d in t.index]].fillna("too few").to_markdown()}")
     open(os.path.join(dest, "mechanism.md"), "w", encoding="utf-8").write("\n\n".join(md) + "\n")
     print("\n\n".join(md))
 
